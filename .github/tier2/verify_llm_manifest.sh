@@ -24,31 +24,41 @@ if [ "$#" -ge 2 ]; then
   fi
 fi
 
-LLM_NAME="${MODEL_SPEC%%:*}"
-LLM_TAG="${MODEL_SPEC##*:}"
-[ "$LLM_TAG" = "$LLM_NAME" ] && LLM_TAG="latest"
+# The tag follows the last colon of the last path segment: a host may carry a port (localhost:5000/team/model:tag).
+LAST_SEGMENT="${MODEL_SPEC##*/}"
+case "$LAST_SEGMENT" in
+  *:*)
+    LLM_NAME="${MODEL_SPEC%:*}"
+    LLM_TAG="${LAST_SEGMENT##*:}"
+    ;;
+  *)
+    LLM_NAME="$MODEL_SPEC"
+    LLM_TAG="latest"
+    ;;
+esac
 
 OLLAMA_MODELS_DIR="${OLLAMA_MODELS:-$HOME/.ollama/models}"
-# `ollama pull` stores the manifest under the registry host: a library model (granite4.1:3b) below
-# registry.ollama.ai/library, a model of a user (batiai/gemma4-26b:q3) below registry.ollama.ai/<user>, and a model of
-# another host (hf.co/unsloth/<repo>:<quant>) below that host.
+# `ollama pull` stores the manifest under the registry host. Like Ollama, tell the parts of a name apart by their number:
+# host/namespace/model (hf.co/unsloth/<repo>:<quant>, registry/team/model:tag, whatever the host looks like), then
+# namespace/model on registry.ollama.ai (batiai/gemma4-26b:q3), then a library model (granite4.1:3b).
 case "$LLM_NAME" in
-  */*)
-    case "${LLM_NAME%%/*}" in
-      *.*) MANIFEST_NAME="$LLM_NAME" ;;
-      *) MANIFEST_NAME="registry.ollama.ai/$LLM_NAME" ;;
-    esac
-    ;;
+  */*/*) MANIFEST_NAME="$LLM_NAME" ;;
+  */*) MANIFEST_NAME="registry.ollama.ai/$LLM_NAME" ;;
   *) MANIFEST_NAME="registry.ollama.ai/library/$LLM_NAME" ;;
 esac
 MANIFEST_PATH="$OLLAMA_MODELS_DIR/manifests/$MANIFEST_NAME/$LLM_TAG"
 
 # Ollama may keep the name in lower case, so a quant tag such as UD-IQ3_XXS is looked up without regard to case too.
+# The names are compared as text, not as a find pattern, so a character such as [ in OLLAMA_MODELS is taken literally.
 if [ ! -f "$MANIFEST_PATH" ] && [ -d "$OLLAMA_MODELS_DIR/manifests" ]; then
-  FOUND=$(find "$OLLAMA_MODELS_DIR/manifests" -type f -ipath "$OLLAMA_MODELS_DIR/manifests/$MANIFEST_NAME/$LLM_TAG" | head -n 1)
-  if [ -n "$FOUND" ]; then
-    MANIFEST_PATH="$FOUND"
-  fi
+  WANTED=$(printf '%s' "$MANIFEST_NAME/$LLM_TAG" | tr '[:upper:]' '[:lower:]')
+  while IFS= read -r CANDIDATE; do
+    RELATIVE="${CANDIDATE#"$OLLAMA_MODELS_DIR/manifests/"}"
+    if [ "$(printf '%s' "$RELATIVE" | tr '[:upper:]' '[:lower:]')" = "$WANTED" ]; then
+      MANIFEST_PATH="$CANDIDATE"
+      break
+    fi
+  done < <(find "$OLLAMA_MODELS_DIR/manifests" -type f | sort)
 fi
 
 if [ ! -f "$MANIFEST_PATH" ]; then

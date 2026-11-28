@@ -170,8 +170,20 @@ class TestVerifyLlmManifest:
             ("batiai/gemma4-26b:q3", "registry.ollama.ai/batiai/gemma4-26b/q3"),
             ("hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-IQ3_XXS", "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF/UD-IQ3_XXS"),
             ("registry.ollama.ai/library/phi4-mini:3.8b", "registry.ollama.ai/library/phi4-mini/3.8b"),
+            ("registry/team/model:tag", "registry/team/model/tag"),
+            ("localhost:5000/team/model:tag", "localhost:5000/team/model/tag"),
+            ("localhost:5000/team/model", "localhost:5000/team/model/latest"),
         ],
-        ids=["library", "library latest", "user model", "other host", "explicit registry"],
+        ids=[
+            "library",
+            "library latest",
+            "user model",
+            "other host",
+            "explicit registry",
+            "host without a dot",
+            "host with a port",
+            "host with a port, no tag",
+        ],
     )
     def test_the_manifest_of_every_kind_of_name_is_found_and_verified(self, tmp_path: Path, model: str, stored: str):
         """Library, user, other-host and explicit-host names each map to the folder ``ollama pull`` writes."""
@@ -190,6 +202,24 @@ class TestVerifyLlmManifest:
         found = self._run(tmp_path, "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-IQ3_XXS")
         assert found.returncode == 0, found.stderr
         assert f"Local manifest sha256: {digest}" in found.stdout
+
+    def test_a_manifest_kept_in_capitals_is_found_for_a_lower_case_name(self, tmp_path: Path):
+        """The case does not matter in either direction."""
+        digest = self._store(tmp_path, "hf.co/unsloth/Gemma-GGUF/UD-IQ3_XXS")
+        found = self._run(tmp_path, "hf.co/unsloth/gemma-gguf:ud-iq3_xxs", digest)
+        assert found.returncode == 0, found.stderr
+        assert f"Local manifest sha256: {digest}" in found.stdout
+
+    @pytest.mark.parametrize("folder", ["models[1]", "models*", "mo?els", "models [a-z]"])
+    def test_pattern_characters_in_the_models_folder_are_taken_literally(self, tmp_path: Path, folder: str):
+        """``[1]`` or ``*`` in OLLAMA_MODELS must not be read as a find pattern, in either lookup."""
+        store = tmp_path / folder
+        digest = self._store(store, "hf.co/unsloth/gemma-4-26b-a4b-it-gguf/ud-iq3_xxs")
+        found = self._run(store, "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-IQ3_XXS", digest)
+        assert found.returncode == 0, found.stderr
+        assert f"Local manifest sha256: {digest}" in found.stdout
+        exact = self._run(store, "hf.co/unsloth/gemma-4-26b-a4b-it-gguf:ud-iq3_xxs", digest)
+        assert exact.returncode == 0, exact.stderr
 
     def test_a_missing_manifest_names_the_place_it_looked_in(self, tmp_path: Path):
         """No manifest: exit 1 and the error says which path was expected (a user model is not looked up in library)."""

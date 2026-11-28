@@ -93,6 +93,8 @@ def test_the_schema_sent_to_the_model_has_no_string_length_limit():
     assert "maxLength" not in _keys(prompts.NOTES_SCHEMA)
     assert lc.validate_schema(prompts.NOTES_SCHEMA, {**GOOD_NOTES, "release_title": "Long title " * 30}) == []
     assert f"at most {prompts.RELEASE_TITLE_MAX_CHARS} characters" in prompts.system_prompt(tools=False)
+    assert f"at most {prompts.ITEM_TITLE_MAX_CHARS} characters" in prompts.system_prompt(tools=False)
+    assert f"at most {prompts.ITEM_TEXT_MAX_CHARS} characters" in prompts.system_prompt(tools=False)
 
 
 def test_render_orders_sections_and_leaves_empty_ones_out():

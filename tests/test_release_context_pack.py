@@ -8,6 +8,7 @@ and version-bump commits, support-matrix changes and new workflows.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 import re
@@ -583,17 +584,34 @@ def test_the_cap_steps_never_grow_from_one_step_to_the_next():
         assert richer.maintainer_bodies or not poorer.maintainer_bodies
 
 
-def test_the_richest_steps_apply_only_to_a_large_budget(analysis: cp.Analysis, monkeypatch: pytest.MonkeyPatch):
-    """The biggest budget gets the biggest caps; the default budget of the pack mode is served by a smaller step."""
+def test_the_richest_steps_apply_only_from_the_minimum_budget(analysis: cp.Analysis, monkeypatch: pytest.MonkeyPatch):
+    """Below the minimum budget the pack is rendered as before, however small the range is; from it, richly."""
     monkeypatch.setattr(cp, "render", lambda _analysis, caps: {"BODY": "x" * (caps.body * 4)})
-    chosen = {}
-    for budget in (cp.DEFAULT_BUDGET_TOKENS, 4000, 7500, 40000):
+    old_top = cp.CAP_STEPS[cp.RICH_CAP_STEPS]
+    below = cp.RICH_CAPS_MIN_BUDGET_TOKENS - 1
+    for budget in (cp.DEFAULT_BUDGET_TOKENS, 7500, below):
         _, info = cp.build_pack(analysis, budget)
-        chosen[budget] = (info["caps"]["body"], info["reduced"])
-    assert chosen[40000] == (cp.CAP_STEPS[0].body, False)
-    assert chosen[7500] == (cp.CAP_STEPS[0].body, False)
-    assert chosen[4000] == (cp.CAP_STEPS[1].body, True)
-    assert chosen[cp.DEFAULT_BUDGET_TOKENS][0] == cp.CAP_STEPS[0].body
+        assert (info["caps"]["body"], info["reduced"]) == (old_top.body, False), budget
+    for budget in (cp.RICH_CAPS_MIN_BUDGET_TOKENS, 40000):
+        _, info = cp.build_pack(analysis, budget)
+        assert (info["caps"]["body"], info["reduced"]) == (cp.CAP_STEPS[0].body, False), budget
+
+
+def test_a_small_budget_still_walks_down_from_the_old_top_step(analysis: cp.Analysis, monkeypatch: pytest.MonkeyPatch):
+    """The steps below the old top are reached as before, and ``reduced`` says the top step did not fit."""
+    monkeypatch.setattr(cp, "render", lambda _analysis, caps: {"BODY": "x" * (caps.body * 4)})
+    next_step = cp.CAP_STEPS[cp.RICH_CAP_STEPS + 1]
+    size_of_next_step = cp.estimate_tokens(cp._assemble(analysis, cp.render(analysis, next_step)))  # noqa: SLF001
+    _, info = cp.build_pack(analysis, size_of_next_step)
+    assert info["caps"]["body"] == next_step.body
+    assert info["reduced"] is True
+
+
+def test_the_default_budget_renders_the_real_pack_with_the_old_top_step(analysis: cp.Analysis):
+    """The richer levels are not used at the default budget (nothing changes for runs that do not ask for more)."""
+    _, info = cp.build_pack(analysis, cp.DEFAULT_BUDGET_TOKENS)
+    assert info["caps"] == asdict(cp.CAP_STEPS[cp.RICH_CAP_STEPS])
+    assert info["reduced"] is False
 
 
 def test_facts_are_json_serializable_and_list_public_symbols(analysis: cp.Analysis):
