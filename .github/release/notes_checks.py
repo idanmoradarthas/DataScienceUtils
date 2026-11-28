@@ -10,7 +10,13 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from prompts import SECTIONS, SKIPPED_BULLET_TITLES
+from prompts import (
+    ITEM_TEXT_MAX_CHARS,
+    ITEM_TITLE_MAX_CHARS,
+    RELEASE_TITLE_MAX_CHARS,
+    SECTIONS,
+    SKIPPED_BULLET_TITLES,
+)
 
 BACKTICKED = re.compile(r"`([^`\n]+)`")
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
@@ -155,4 +161,31 @@ def verify_notes(
 
     words_in_title = len(notes.get("release_title", "").split())
     checks.append(Check(4 <= words_in_title <= 12, f"release title has {words_in_title} words"))
+
+    too_long = _too_long(notes)
+    checks.append(
+        Check(
+            not too_long,
+            "the title and every item are within their length limits"
+            if not too_long
+            else f"too long: {'; '.join(too_long[:4])}"
+            + (f"; and {len(too_long) - 4} more" if len(too_long) > 4 else ""),
+        )
+    )
     return checks
+
+
+def _too_long(notes: dict[str, Any]) -> list[str]:
+    """Return a description of every string that is longer than its limit (the limits are not in the schema)."""
+    found = []
+    title = notes.get("release_title", "")
+    if len(title) > RELEASE_TITLE_MAX_CHARS:
+        found.append(f"release title ({len(title)} characters, at most {RELEASE_TITLE_MAX_CHARS})")
+    for _, item in _items(notes):
+        if len(item["title"]) > ITEM_TITLE_MAX_CHARS:
+            found.append(
+                f"title of '{item['title'][:30]}...' ({len(item['title'])} characters, at most {ITEM_TITLE_MAX_CHARS})"
+            )
+        if len(item["text"]) > ITEM_TEXT_MAX_CHARS:
+            found.append(f"text of '{item['title']}' ({len(item['text'])} characters, at most {ITEM_TEXT_MAX_CHARS})")
+    return found

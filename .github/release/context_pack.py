@@ -912,7 +912,16 @@ class Caps:
     maintainer_bodies: bool
 
 
+# The first RICH_CAP_STEPS steps keep (almost) everything the collectors found: long pull request bodies, long diffs
+# and docstrings. A budget below RICH_CAPS_MIN_BUDGET_TOKENS never uses them, so the default sizes of the modes (16000
+# and less) render exactly as before; a pack of about 31000 tokens (the 1.9.0 to 1.10.0 range) is asked for with the
+# ``pack_tokens`` input when the model and the context window can take it.
+RICH_CAP_STEPS = 2
+RICH_CAPS_MIN_BUDGET_TOKENS = 25000
+
 CAP_STEPS = (
+    Caps(body=6000, diff_lines=400, doc=3000, maintainer_bodies=True),
+    Caps(body=3000, diff_lines=120, doc=1500, maintainer_bodies=True),
     Caps(body=1200, diff_lines=40, doc=600, maintainer_bodies=True),
     Caps(body=700, diff_lines=24, doc=400, maintainer_bodies=True),
     Caps(body=400, diff_lines=12, doc=250, maintainer_bodies=False),
@@ -1056,10 +1065,11 @@ def render(analysis: Analysis, caps: Caps) -> dict[str, str]:
 
 def build_pack(analysis: Analysis, budget_tokens: int = DEFAULT_BUDGET_TOKENS) -> tuple[str, dict]:
     """Render the pack with the largest caps that fit ``budget_tokens``; return ``(text, info)``."""
+    steps = CAP_STEPS if budget_tokens >= RICH_CAPS_MIN_BUDGET_TOKENS else CAP_STEPS[RICH_CAP_STEPS:]
     sections: dict[str, str] = {}
-    used = CAP_STEPS[-1]
+    used = steps[-1]
     text = ""
-    for caps in CAP_STEPS:
+    for caps in steps:
         sections = render(analysis, caps)
         text = _assemble(analysis, sections)
         used = caps
@@ -1070,7 +1080,7 @@ def build_pack(analysis: Analysis, budget_tokens: int = DEFAULT_BUDGET_TOKENS) -
         "budget": budget_tokens,
         "fits": estimate_tokens(text) <= budget_tokens,
         "caps": asdict(used),
-        "reduced": used is not CAP_STEPS[0],
+        "reduced": used is not steps[0],
         "section_tokens": {name.split(" (")[0]: estimate_tokens(body) for name, body in sections.items()},
     }
     return text, info

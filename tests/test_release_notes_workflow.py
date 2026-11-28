@@ -66,7 +66,7 @@ def test_inputs_reach_the_shell_only_through_environment_variables():
     assert len(blocks) >= 6
     for block in blocks:
         assert "${{" not in block, f"an expression is interpolated into a script:\n{block}"
-    for name in ("model", "base", "threads", "max_answer_tokens"):
+    for name in ("model", "base", "threads", "max_answer_tokens", "pack_tokens", "time_limit_minutes"):
         assert re.search(rf"^\s+\w+: \$\{{\{{ inputs\.{name} \}}\}}$", TEXT, re.MULTILINE), name
 
 
@@ -127,3 +127,30 @@ def test_the_inputs_offered_for_choices_are_accepted_by_the_generator():
         options = re.findall(r'^          - "?([\w]+)"?$', block.group(1), re.MULTILINE)
         assert options
         assert set(options) <= set(actions[dest].choices), (name, options)
+
+
+def test_the_job_time_limit_is_a_choice_and_the_model_request_gets_all_but_thirty_minutes_of_it():
+    """GitHub stops a job after 360 minutes; the request timeout follows the chosen limit instead of a fixed 3000 s."""
+    block = re.search(
+        r"^      time_limit_minutes:\n(.*?)(?=^      \w+:\n|^permissions:)", TEXT, re.DOTALL | re.MULTILINE
+    )
+    assert block
+    options = [int(value) for value in re.findall(r'^          - "(\d+)"$', block.group(1), re.MULTILINE)]
+    assert options
+    assert max(options) <= 360
+    assert min(options) > 30
+    assert re.search(r'default: "(\d+)"', block.group(1)).group(1) == "240"
+    assert "timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}" in TEXT
+    assert '--timeout "$(( (TIME_LIMIT - 30) * 60 ))"' in TEXT
+    assert "--timeout 3000" not in TEXT
+
+
+def test_the_size_of_the_attached_changes_is_validated_and_only_passed_when_given():
+    """``pack_tokens`` is empty or four to six digits, and ``--pack-tokens`` is added only when it is set."""
+    assert '[[ -z "$PACK_TOKENS" || "$PACK_TOKENS" =~ ^[0-9]{4,6}$ ]]' in TEXT
+    assert 'if [ -n "$PACK_TOKENS" ]; then args+=(--pack-tokens "$PACK_TOKENS"); fi' in TEXT
+
+
+def test_a_large_model_gets_time_to_load():
+    """The model file is read from the disk before the first token, so the server's load timeout is raised."""
+    assert 'OLLAMA_LOAD_TIMEOUT: "30m"' in TEXT
