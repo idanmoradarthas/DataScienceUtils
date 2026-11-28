@@ -574,6 +574,28 @@ def test_pack_shrinks_to_the_budget_but_keeps_the_facts(analysis: cp.Analysis):
     assert "ImportError at head" in tiny
 
 
+def test_the_cap_steps_never_grow_from_one_step_to_the_next():
+    """build_pack walks the steps from the richest down, so every step must be at most as rich as the one before."""
+    for richer, poorer in zip(cp.CAP_STEPS, cp.CAP_STEPS[1:], strict=False):
+        assert richer.body >= poorer.body
+        assert richer.diff_lines >= poorer.diff_lines
+        assert richer.doc >= poorer.doc
+        assert richer.maintainer_bodies or not poorer.maintainer_bodies
+
+
+def test_the_richest_steps_apply_only_to_a_large_budget(analysis: cp.Analysis, monkeypatch: pytest.MonkeyPatch):
+    """The biggest budget gets the biggest caps; the default budget of the pack mode is served by a smaller step."""
+    monkeypatch.setattr(cp, "render", lambda _analysis, caps: {"BODY": "x" * (caps.body * 4)})
+    chosen = {}
+    for budget in (cp.DEFAULT_BUDGET_TOKENS, 4000, 7500, 40000):
+        _, info = cp.build_pack(analysis, budget)
+        chosen[budget] = (info["caps"]["body"], info["reduced"])
+    assert chosen[40000] == (cp.CAP_STEPS[0].body, False)
+    assert chosen[7500] == (cp.CAP_STEPS[0].body, False)
+    assert chosen[4000] == (cp.CAP_STEPS[1].body, True)
+    assert chosen[cp.DEFAULT_BUDGET_TOKENS][0] == cp.CAP_STEPS[0].body
+
+
 def test_facts_are_json_serializable_and_list_public_symbols(analysis: cp.Analysis):
     """facts.json carries what later steps need to verify names written by a model."""
     facts = json.loads(json.dumps(cp.facts_for_verification(analysis)))

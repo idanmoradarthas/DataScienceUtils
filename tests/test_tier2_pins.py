@@ -1,5 +1,7 @@
 """Tests for Tier 2 deduplication judge pins and llm_pin_for.sh helper."""
 
+import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
@@ -132,3 +134,66 @@ class TestLlmPinForHelper:
         assert proc.returncode == 1
         assert proc.stdout == ""
         assert "pins file not found" in proc.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="verify_llm_manifest.sh only runs on Linux CI runners; on Windows 'bash' is the WSL launcher stub",
+)
+class TestVerifyLlmManifest:
+    """Tests for .github/tier2/verify_llm_manifest.sh: where it looks for the manifest of each kind of model name."""
+
+    SCRIPT = REPO_ROOT / ".github" / "tier2" / "verify_llm_manifest.sh"
+
+    @staticmethod
+    def _store(tmp_path: Path, relative: str) -> str:
+        """Write a manifest below ``tmp_path/manifests/<relative>`` and return its sha256."""
+        manifest = tmp_path / "manifests" / relative
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"layers": [], "config": {"digest": "sha256:abc"}}', encoding="utf-8")
+        return hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+    def _run(self, tmp_path: Path, model: str, *pin: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(self.SCRIPT), model, *pin],
+            env={**os.environ, "OLLAMA_MODELS": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @pytest.mark.parametrize(
+        ("model", "stored"),
+        [
+            ("granite4.1:3b", "registry.ollama.ai/library/granite4.1/3b"),
+            ("granite4.1", "registry.ollama.ai/library/granite4.1/latest"),
+            ("batiai/gemma4-26b:q3", "registry.ollama.ai/batiai/gemma4-26b/q3"),
+            ("hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-IQ3_XXS", "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF/UD-IQ3_XXS"),
+            ("registry.ollama.ai/library/phi4-mini:3.8b", "registry.ollama.ai/library/phi4-mini/3.8b"),
+        ],
+        ids=["library", "library latest", "user model", "other host", "explicit registry"],
+    )
+    def test_the_manifest_of_every_kind_of_name_is_found_and_verified(self, tmp_path: Path, model: str, stored: str):
+        """Library, user, other-host and explicit-host names each map to the folder ``ollama pull`` writes."""
+        digest = self._store(tmp_path, stored)
+        found = self._run(tmp_path, model)
+        assert found.returncode == 0, found.stderr
+        assert f"Local manifest sha256: {digest}" in found.stdout
+        assert self._run(tmp_path, model, digest).returncode == 0
+        wrong = self._run(tmp_path, model, "0" * 64)
+        assert wrong.returncode == 1
+        assert "digest mismatch" in wrong.stderr
+
+    def test_a_manifest_kept_in_lower_case_is_found_for_a_mixed_case_name(self, tmp_path: Path):
+        """The quant tag of a Hugging Face model may be written in capitals while Ollama stores it in lower case."""
+        digest = self._store(tmp_path, "hf.co/unsloth/gemma-4-26b-a4b-it-gguf/ud-iq3_xxs")
+        found = self._run(tmp_path, "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-IQ3_XXS")
+        assert found.returncode == 0, found.stderr
+        assert f"Local manifest sha256: {digest}" in found.stdout
+
+    def test_a_missing_manifest_names_the_place_it_looked_in(self, tmp_path: Path):
+        """No manifest: exit 1 and the error says which path was expected (a user model is not looked up in library)."""
+        self._store(tmp_path, "registry.ollama.ai/library/gemma4-26b/q3")
+        missing = self._run(tmp_path, "batiai/gemma4-26b:q3")
+        assert missing.returncode == 1
+        assert "registry.ollama.ai/batiai/gemma4-26b/q3" in missing.stderr

@@ -19,11 +19,19 @@ SECTIONS = (
 )
 SKIPPED_BULLET_TITLES = ("documentation", "build system", "dependencies", "deployment")
 
+# Length limits of the notes. They are not in the schemas below on purpose: Ollama turns the schema it gets as
+# ``format`` into a grammar, and a ``maxLength`` then closes the string wherever the limit falls, in the middle of a
+# word (the first run printed the release title as "... Silhout"). The model is told the limit in the prompt and
+# ``notes_checks`` warns when it is exceeded.
+RELEASE_TITLE_MAX_CHARS = 110
+ITEM_TITLE_MAX_CHARS = 70
+ITEM_TEXT_MAX_CHARS = 900
+
 ITEM_SCHEMA = {
     "type": "object",
     "properties": {
-        "title": {"type": "string", "minLength": 3, "maxLength": 70},
-        "text": {"type": "string", "minLength": 20, "maxLength": 900},
+        "title": {"type": "string", "minLength": 3},
+        "text": {"type": "string", "minLength": 20},
     },
     "required": ["title", "text"],
 }
@@ -37,7 +45,7 @@ def _items(maximum: int) -> dict:
 NOTES_SCHEMA = {
     "type": "object",
     "properties": {
-        "release_title": {"type": "string", "minLength": 12, "maxLength": 110},
+        "release_title": {"type": "string", "minLength": 12},
         "breaking_changes": _items(6),
         "added": _items(14),
         "changed": _items(12),
@@ -90,9 +98,9 @@ which are advisory (non-blocking), using the job names.
 bumps, refactors without user-visible effect, and every pull request the context marks as noise.
 - Names: put a name in backticks only when it appears in the context or in a tool result, spelled exactly. Never \
 invent a function, parameter, module or version.
-- release_title: four to nine words, Title Case, naming the biggest user-visible themes of the release (format \
-example from an invented release: "ROC Curve Annotations, Mutual Information and Pandas Support"); no version \
-number, no emoji.
+- release_title: four to nine words and at most 110 characters, Title Case, naming the biggest user-visible themes \
+of the release (format example from an invented release: "ROC Curve Annotations, Mutual Information and Pandas \
+Support"); no version number, no emoji.
 
 Format example of an item (invented, never copy it): {"title": "Widget Curves", "text": "Added `plot_widget_curve`, \
 which plots the widget response of a regressor against a feature, with optional confidence bands."}"""

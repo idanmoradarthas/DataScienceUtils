@@ -74,10 +74,14 @@ def _release_part(version: str) -> str | None:
     return match.group(1) if match else None
 
 
-def pack_budget(mode: str, num_ctx: int, num_predict: int, system: str) -> int:
-    """Return the token budget of the context pack: what fits the window after the answer and the instructions."""
+def pack_budget(mode: str, num_ctx: int, num_predict: int, system: str, target: int | None = None) -> int:
+    """Return the token budget of the context pack: what fits the window after the answer and the instructions.
+
+    ``target`` replaces the default size of the mode (see ``PACK_TARGETS``); the share of the window that the mode
+    leaves for the pack still limits it, so a large target never pushes the answer out of the window.
+    """
     free = int((num_ctx - num_predict - estimate_tokens(system) - 400) * 0.9)
-    return max(1000, min(PACK_TARGETS[mode], int(free * CONTEXT_SHARE[mode])))
+    return max(1000, min(target or PACK_TARGETS[mode], int(free * CONTEXT_SHARE[mode])))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,6 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", help="Ollama host (default: OLLAMA_HOST or 127.0.0.1:11434)")
     parser.add_argument("--num-ctx", type=int, default=32768, help="context window requested from Ollama")
     parser.add_argument("--num-predict", type=int, default=3000, help="maximum answer tokens")
+    parser.add_argument(
+        "--pack-tokens",
+        type=int,
+        default=0,
+        help="size the context pack may have, in tokens (0 = the default of the mode: pack 16000, hybrid 10000, agent "
+        "6000); the share of the window the mode leaves for the pack still limits it",
+    )
     parser.add_argument("--num-thread", type=int, default=0, help="CPU threads for the model (0 = Ollama decides)")
     parser.add_argument("--max-rounds", type=int, default=12, help="maximum model calls while exploring (tool modes)")
     parser.add_argument("--think", choices=("auto", "on", "off"), default="auto", help="thinking flag for the model")
@@ -200,7 +211,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def prepare(mode: str, with_tools: bool) -> tuple[str, str, dict[str, Any]]:
         system = system_prompt(tools=with_tools)
-        pack_text, info = cp.build_pack(analysis, pack_budget(mode, args.num_ctx, args.num_predict, system))
+        pack_text, info = cp.build_pack(
+            analysis, pack_budget(mode, args.num_ctx, args.num_predict, system, args.pack_tokens or None)
+        )
         return system, user_message(pack_text, version), {"pack_text": pack_text, **info}
 
     system, user, pack_info = prepare(effective, use_tools)

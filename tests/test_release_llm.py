@@ -836,6 +836,68 @@ def test_agent_explores_with_tools_then_answers_with_a_schema(release_repo: Path
     assert logs[-1].startswith("[agent] exploration stopped: explored")
 
 
+ANSWER = {"function": "plot_zebra_curve", "first_parameter": "values"}
+
+
+def test_a_reply_that_already_is_a_valid_answer_is_not_asked_for_a_second_time(release_repo: Path):
+    """A model that writes its answer instead of calling tools ends the run with one request."""
+
+    def model(payload: dict, server: fo.FakeOllama) -> dict:
+        return fo.reply(json.dumps(ANSWER))
+
+    run, requests, logs = _run(model, release_repo)
+    assert run.final == ANSWER
+    assert run.final_result is not None
+    assert run.final_result.content == json.dumps(ANSWER)
+    assert (run.stop_reason, run.rounds, run.steps, run.exploration_note) == ("answered", 1, [], "")
+    assert len(requests) == 1
+    assert "tools" in requests[0]
+    assert "format" not in requests[0]
+    assert any("no second request" in line for line in logs)
+    assert logs[-1].startswith("[agent] exploration stopped: answered after 1 round(s), 0 tool call(s)")
+
+
+def test_a_fenced_answer_after_tool_calls_is_accepted_too(release_repo: Path):
+    """The answer may come after some exploration and may be wrapped in a Markdown fence."""
+
+    def model(payload: dict, server: fo.FakeOllama) -> dict:
+        if not any(message.get("tool_calls") for message in payload["messages"]):
+            return fo.reply(tool_calls=[("find_symbol", {"name": "plot_zebra_curve"})])
+        return fo.reply("```json\n" + json.dumps(ANSWER) + "\n```")
+
+    run, requests, _ = _run(model, release_repo)
+    assert run.final == ANSWER
+    assert [step.name for step in run.steps] == ["find_symbol"]
+    assert (run.stop_reason, run.rounds, len(requests)) == ("answered", 2, 2)
+    assert all("format" not in request for request in requests)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I verified the facts with the tools.",
+        json.dumps({"function": "plot_zebra_curve"}),
+        json.dumps({"function": 1, "first_parameter": "values"}),
+        json.dumps([ANSWER]),
+        '{"function": "plot_zebra_curve", "first_parameter"',
+        "",
+    ],
+    ids=["plain text", "missing field", "wrong type", "not an object", "cut off", "empty"],
+)
+def test_a_reply_that_is_not_a_valid_answer_is_asked_for_again_under_the_schema(release_repo: Path, reply: str):
+    """Only a reply that satisfies the schema is taken as the answer; anything else gets the final request."""
+
+    def model(payload: dict, server: fo.FakeOllama) -> dict:
+        return fo.reply(json.dumps(ANSWER) if "format" in payload else reply)
+
+    run, requests, _ = _run(model, release_repo)
+    assert run.final == ANSWER
+    assert (run.stop_reason, run.exploration_note, len(requests)) == ("explored", reply, 2)
+    assert "format" in requests[1]
+    assert "tools" not in requests[1]
+    assert requests[1]["messages"][-1]["content"] == agent.FINAL_INSTRUCTION
+
+
 def test_agent_stops_when_the_model_repeats_the_same_call(release_repo: Path):
     """The same call over and over is answered with a notice and ends the exploration."""
     model = fo.ScriptedModel(tool_script=[("changed_files", {})] * 10)

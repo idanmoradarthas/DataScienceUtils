@@ -79,6 +79,22 @@ def test_notes_schema_validates_good_notes_and_rejects_bad_ones():
     assert lc.validate_schema(prompts.NOTES_SCHEMA, {"release_title": "A title with words"})
 
 
+def _keys(value: object) -> set[str]:
+    """Return every key used anywhere in a nested schema."""
+    if isinstance(value, dict):
+        return set(value) | {key for sub in value.values() for key in _keys(sub)}
+    if isinstance(value, list):
+        return {key for sub in value for key in _keys(sub)}
+    return set()
+
+
+def test_the_schema_sent_to_the_model_has_no_string_length_limit():
+    """Ollama turns the schema into a grammar, and a ``maxLength`` would end a string in the middle of a word."""
+    assert "maxLength" not in _keys(prompts.NOTES_SCHEMA)
+    assert lc.validate_schema(prompts.NOTES_SCHEMA, {**GOOD_NOTES, "release_title": "Long title " * 30}) == []
+    assert f"at most {prompts.RELEASE_TITLE_MAX_CHARS} characters" in prompts.system_prompt(tools=False)
+
+
 def test_render_orders_sections_and_leaves_empty_ones_out():
     """Markdown is rendered by code: fixed section order, bullet format, collapsed whitespace, no empty sections."""
     notes = {
@@ -212,6 +228,48 @@ def test_style_rules_are_checked():
     assert "release title has 1 words" in problems
 
 
+@pytest.mark.parametrize(
+    ("length", "flagged"), [(prompts.RELEASE_TITLE_MAX_CHARS, False), (prompts.RELEASE_TITLE_MAX_CHARS + 1, True)]
+)
+def test_the_release_title_limit_is_a_warning_not_a_cut(length: int, flagged: bool):
+    """The limit moved out of the schema: a title over it is reported, at the limit it is fine."""
+    title = ("Zebra " * 30)[:length].strip().ljust(length, "x")
+    assert len(title) == length
+    problems = _failed(nc.verify_notes({**GOOD_NOTES, "release_title": title}, FACTS, PACK + " mean_abs"))
+    long_ones = [text for text in problems if text.startswith("too long")]
+    assert bool(long_ones) is flagged
+    if flagged:
+        assert long_ones == [
+            f"too long: release title ({length} characters, at most {prompts.RELEASE_TITLE_MAX_CHARS})"
+        ]
+
+
+def test_an_item_exactly_at_its_limits_is_fine():
+    """The limits are inclusive: 70 characters of title and 900 of text are allowed."""
+    item = {"title": "T" * prompts.ITEM_TITLE_MAX_CHARS, "text": "t" * prompts.ITEM_TEXT_MAX_CHARS}
+    problems = _failed(nc.verify_notes({**GOOD_NOTES, "changed": [item]}, FACTS, PACK + " mean_abs"))
+    assert not [text for text in problems if "too long" in text]
+    limit = prompts.ITEM_TEXT_MAX_CHARS
+    too_long = nc._too_long({**GOOD_NOTES, "changed": [{**item, "text": item["text"] + "t"}]})
+    assert too_long == [f"text of '{item['title']}' ({limit + 1} characters, at most {limit})"]
+
+
+def test_items_over_their_limits_are_listed_and_a_long_list_is_shortened():
+    """Item titles and texts have limits too; the warning names the first four and counts the rest."""
+    notes = {
+        **GOOD_NOTES,
+        "release_title": "Error Analysis, Probability Analysis, Regression Metrics, PCA Variance, Silhouette Plots",
+        "changed": [{"title": f"Change {n}", "text": "A sentence. " * 100} for n in range(5)]
+        + [{"title": "T" * (prompts.ITEM_TITLE_MAX_CHARS + 1), "text": "A short text of the item."}],
+    }
+    assert len(notes["release_title"]) <= prompts.RELEASE_TITLE_MAX_CHARS
+    (problem,) = [text for text in _failed(nc.verify_notes(notes, FACTS, PACK + " mean_abs")) if "too long" in text]
+    assert problem.startswith("too long: text of 'Change 0' (1200 characters, at most 900); text of 'Change 1'")
+    assert problem.endswith("; and 2 more")
+    assert problem.count("; ") == 4
+    assert "title of 'TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT...' (71 characters, at most 70)" in nc._too_long(notes)
+
+
 # ---------------------------------------------------------------- generator
 
 
@@ -253,6 +311,32 @@ def test_pack_budget_shrinks_with_the_window_and_the_mode():
     assert small["pack"] > small["hybrid"] > small["agent"]
     assert small["pack"] < 16000
     assert gc.pack_budget("agent", 2048, 3000, system) == 1000
+
+
+def test_an_explicit_pack_size_replaces_the_default_of_the_mode_but_not_the_window_limit():
+    """``--pack-tokens`` raises or lowers the default; what the mode leaves of the window still caps it."""
+    system = prompts.system_prompt(tools=False)
+    assert gc.pack_budget("hybrid", 65536, 8192, system) == gc.PACK_TARGETS["hybrid"]
+    assert gc.pack_budget("hybrid", 65536, 8192, system, 5000) == 5000
+    shared = gc.pack_budget("hybrid", 65536, 8192, system, 60000)
+    assert gc.PACK_TARGETS["hybrid"] < shared < 60000  # the share of the window that hybrid leaves for the pack
+    assert gc.pack_budget("pack", 65536, 8192, system, 40000) == 40000
+    assert gc.pack_budget("pack", 65536, 8192, system, 60000) < 60000  # the answer and the instructions still fit
+    assert gc.pack_budget("pack", 8192, 4096, system, 60000) < 4000
+
+
+def test_pack_tokens_reaches_the_context_pack(release_repo: Path, tmp_path: Path):
+    """The option sets the budget the pack is built for, and the report says which budget was used."""
+    with fo.FakeOllama(fo.ScriptedModel(notes=GOOD_NOTES)) as server:
+        assert (
+            _generate(release_repo, tmp_path / "a", "--mode", "pack", "--pack-tokens", "12345", host=server.host) == 0
+        )
+        assert _generate(release_repo, tmp_path / "b", "--mode", "pack", host=server.host) == 0
+    budgets = [
+        json.loads((tmp_path / name / "run_report.json").read_text(encoding="utf-8"))["pack"]["budget"]
+        for name in ("a", "b")
+    ]
+    assert budgets == [12345, gc.PACK_TARGETS["pack"]]
 
 
 def test_dry_run_sizes_the_prompt_without_a_model(
@@ -348,6 +432,27 @@ def test_agent_mode_gives_the_model_tools_and_reports_the_steps(
     assert [step["name"] for step in report["agent"]["steps"]] == ["changed_files", "find_symbol"]
     assert report["agent"]["stop_reason"] == "explored"
     assert report["agent"]["dropped_tool_calls"] == 0
+
+
+def test_a_model_that_answers_without_the_tools_is_asked_only_once(
+    release_repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """When the first reply already is valid notes there is no second pass: one model call, notes from that reply."""
+
+    def model(payload: dict, server: fo.FakeOllama) -> dict:
+        return fo.reply(json.dumps(GOOD_NOTES))
+
+    with fo.FakeOllama(model) as server:
+        code = _generate(release_repo, tmp_path / "out", "--mode", "agent", host=server.host)
+    out = capsys.readouterr()
+    assert code == 0
+    assert len(server.requests) == 1
+    assert "mode agent (asked for agent), 1 model call(s), 0 tool call(s)" in out.out
+    assert "Release title: Zebra Curves and Faster Statistics" in out.out
+    assert "[agent] exploration stopped: answered after 1 round(s), 0 tool call(s)" in out.err
+    report = json.loads((tmp_path / "out" / "run_report.json").read_text(encoding="utf-8"))
+    assert (report["agent"]["stop_reason"], report["agent"]["exploration_note"]) == ("answered", "")
+    assert report["usage"]["calls"] == 1
 
 
 def test_a_model_without_the_tools_capability_falls_back_to_the_pack(

@@ -913,6 +913,11 @@ class Caps:
 
 
 CAP_STEPS = (
+    # The two richest levels keep (almost) everything the collectors found: whole pull request bodies, long diffs and
+    # docstrings. They only apply to a budget of 25000 tokens and more (about 31000 for the 1.9.0 to 1.10.0 range),
+    # which the workflow asks for with ``pack_tokens`` when the model and the context window can take it.
+    Caps(body=6000, diff_lines=400, doc=3000, maintainer_bodies=True),
+    Caps(body=3000, diff_lines=120, doc=1500, maintainer_bodies=True),
     Caps(body=1200, diff_lines=40, doc=600, maintainer_bodies=True),
     Caps(body=700, diff_lines=24, doc=400, maintainer_bodies=True),
     Caps(body=400, diff_lines=12, doc=250, maintainer_bodies=False),

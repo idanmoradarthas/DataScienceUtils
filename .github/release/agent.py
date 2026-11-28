@@ -8,6 +8,11 @@ the same request:
 2. **Answer**: the same conversation continues without tools and with the JSON schema as ``format``, so the final
    result is always machine-checkable.
 
+A model that does not use the tools often writes its answer right away. When that reply is JSON that already satisfies
+the schema it is the answer, and phase 2 is skipped: on a CPU-only runner phase 2 costs a second read of the whole
+prompt (the request differs from the first one, so the server cannot reuse its cache) and a second writing of the
+answer, which was half of the first real run.
+
 The loop protects the context window. Ollama silently drops the oldest part of a prompt that does not fit in
 ``num_ctx``, which would remove the instructions the model is following. So the loop keeps count of the conversation
 (the server-reported size of the last prompt, the model's last answer and every message added since) and lets nothing
@@ -31,6 +36,8 @@ from llm_client import (
     OllamaClient,
     estimate_message_tokens,
     estimate_tokens,
+    parse_json,
+    validate_schema,
 )
 from repo_tools import RepoTools
 
@@ -73,6 +80,15 @@ class AgentRun:
 def tools_unsupported(error: LLMError) -> bool:
     """Return True when the server refused the request because the model has no tool support."""
     return error.status == 400 and "tool" in error.body.lower()
+
+
+def valid_answer(content: str, schema: dict[str, Any]) -> tuple[bool, Any]:
+    """Return ``(True, value)`` when ``content`` is JSON that satisfies ``schema``, otherwise ``(False, None)``."""
+    try:
+        value = parse_json(content)
+    except json.JSONDecodeError:
+        return False, None
+    return (False, None) if validate_schema(schema, value) else (True, value)
 
 
 def _stderr(message: str) -> None:
@@ -132,8 +148,13 @@ def run_agent(
             else sum(estimate_message_tokens(message) for message in messages) + schema_tokens
         )
         if not result.tool_calls:
-            run.exploration_note = result.content
             run.stop_reason = "explored"
+            is_answer, answer = valid_answer(result.content, schema)
+            if is_answer:  # nothing left to ask for: the reply is the answer
+                run.stop_reason, run.final, run.final_result = "answered", answer, result
+                log("[agent] the reply already is a valid answer, so there is no second request")
+                break
+            run.exploration_note = result.content
             if used + reserve > client.num_ctx:  # a long free-text answer must not crowd out the final one
                 messages.pop()
                 log("[agent] the exploration answer is left out of the final request: it does not fit the window")
@@ -193,7 +214,8 @@ def run_agent(
             run.stop_reason = "context_budget"
             break
     log(f"[agent] exploration stopped: {run.stop_reason} after {run.rounds} round(s), {len(run.steps)} tool call(s)")
-    messages.append({"role": "user", "content": FINAL_INSTRUCTION})
-    run.final, run.final_result = client.chat_json_messages(messages, schema)
+    if run.final_result is None:
+        messages.append({"role": "user", "content": FINAL_INSTRUCTION})
+        run.final, run.final_result = client.chat_json_messages(messages, schema)
     run.peak_prompt_tokens = max(run.peak_prompt_tokens, run.final_result.prompt_tokens)
     return run

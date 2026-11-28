@@ -29,7 +29,27 @@ LLM_TAG="${MODEL_SPEC##*:}"
 [ "$LLM_TAG" = "$LLM_NAME" ] && LLM_TAG="latest"
 
 OLLAMA_MODELS_DIR="${OLLAMA_MODELS:-$HOME/.ollama/models}"
-MANIFEST_PATH="$OLLAMA_MODELS_DIR/manifests/registry.ollama.ai/library/$LLM_NAME/$LLM_TAG"
+# `ollama pull` stores the manifest under the registry host: a library model (granite4.1:3b) below
+# registry.ollama.ai/library, a model of a user (batiai/gemma4-26b:q3) below registry.ollama.ai/<user>, and a model of
+# another host (hf.co/unsloth/<repo>:<quant>) below that host.
+case "$LLM_NAME" in
+  */*)
+    case "${LLM_NAME%%/*}" in
+      *.*) MANIFEST_NAME="$LLM_NAME" ;;
+      *) MANIFEST_NAME="registry.ollama.ai/$LLM_NAME" ;;
+    esac
+    ;;
+  *) MANIFEST_NAME="registry.ollama.ai/library/$LLM_NAME" ;;
+esac
+MANIFEST_PATH="$OLLAMA_MODELS_DIR/manifests/$MANIFEST_NAME/$LLM_TAG"
+
+# Ollama may keep the name in lower case, so a quant tag such as UD-IQ3_XXS is looked up without regard to case too.
+if [ ! -f "$MANIFEST_PATH" ] && [ -d "$OLLAMA_MODELS_DIR/manifests" ]; then
+  FOUND=$(find "$OLLAMA_MODELS_DIR/manifests" -type f -ipath "$OLLAMA_MODELS_DIR/manifests/$MANIFEST_NAME/$LLM_TAG" | head -n 1)
+  if [ -n "$FOUND" ]; then
+    MANIFEST_PATH="$FOUND"
+  fi
+fi
 
 if [ ! -f "$MANIFEST_PATH" ]; then
   echo "Error: Local Ollama manifest not found at $MANIFEST_PATH" >&2
