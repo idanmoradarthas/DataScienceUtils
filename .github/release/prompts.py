@@ -101,10 +101,10 @@ before an existing positional one, tell users to pass the later one by keyword.
 that rejected inputs it should accept). A parameter that was renamed to match a standard \
 (for example scikit-learn) is reported here, with its old name, its new name and its new meaning, not as a breaking \
 change. A fix made while a new function was written belongs to that function: do not report it.
-- CI/CD items: say for each job whether it is blocking (mandatory) or advisory (non-blocking), using the job names \
-of the workflow files, and say what the test matrix and the jobs of the Build workflow gained (new Python versions, \
-a new operating-system job). Report CI once, under changed, in one item that has all of the MUST-MENTION FACTS about \
-CI. Do not name the models or tools that run inside a check.
+- CI/CD items: name the tools and models the workflow files show, say for each job whether it is blocking \
+(mandatory) or advisory (non-blocking), using the job names, and say what the test matrix and the jobs of the Build \
+workflow gained (new Python versions, a new operating-system job). Report CI once, under changed, in one item that \
+has all of the MUST-MENTION FACTS about CI.
 - Leave out: documentation, skill reference syncs, the build system and maintainer tooling (build backend, package \
 manager, test runner, coverage services), dependency bumps other than raised minimums, release and deployment scripts, \
 test-only changes, version bumps, refactors without user-visible effect, and every pull request the context marks as \

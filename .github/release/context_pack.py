@@ -17,9 +17,9 @@ Why these sources, in this order (decided while writing the 1.10.0 release notes
 
 6. A short list of MUST-MENTION FACTS is computed from the same sources and put first: the facts a reader of the notes
    cannot do without (Python support, raised minimums, every new module of a moved import path, every new public
-   symbol, install extras, new skills, keyword advice for an inserted parameter, blocking and advisory CI jobs, what
-   the test matrix gained, bug-fix pull requests that name a public function). It tells a small model what to include
-   and gives ``notes_checks.py`` something exact to check the notes against.
+   symbol, install extras, new skills, keyword advice for an inserted parameter, blocking and advisory CI jobs, the
+   tools behind them, what the test matrix gained, bug-fix pull requests that name a public function). It tells a
+   small model what to include and gives ``notes_checks.py`` something exact to check the notes against.
 
 Everything here is standard library only and read-only. The pack is a prompt-ready text (``context_pack.md``) and a
 machine-readable ``facts.json`` that later steps use to verify the model's answer (every name it mentions must exist).
@@ -724,6 +724,19 @@ UPPER_BOUND = re.compile(r"<=?\s*\d+(?:\.\d+)*")
 FIX_TITLE = re.compile(r"^\W*(?:fix(?:es|ed)?|bugfix|hotfix)\b", re.IGNORECASE)
 TITLE_NUMBER = re.compile(r"\s*\(?#\d+\)?")
 IDENTIFIER_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SKILL_EVALUATOR = re.compile(r"^\s*skillevaluator\b", re.IGNORECASE | re.MULTILINE)
+TOOL_VENDOR = re.compile(r"\b(\w+)\s+SkillEvaluator\b")
+JUDGE_MODEL = re.compile(r'^(OLLAMA_LLM(?:_ALT)?_MODEL)="([^"]+)"', re.MULTILINE)
+# Who trains a model family served by Ollama (the family is the part of the tag before the first digit or colon).
+MODEL_VENDORS = {
+    "granite": "IBM",
+    "phi": "Microsoft",
+    "gemma": "Google",
+    "qwen": "Alibaba",
+    "llama": "Meta",
+    "mistral": "Mistral AI",
+    "ministral": "Mistral AI",
+}
 MATRIX_CHANGE = re.compile(r"^matrix in (?P<workflow>.+?): (?P<before>.*) -> (?P<after>.*)$")
 JOB_ADDED = re.compile(r"^job added in (?P<workflow>.+?): (?P<job>[^:]+): (?P<title>.*)$")
 MATRIX_VALUE = re.compile(r"[\w.-]+")
@@ -897,6 +910,39 @@ def _signature_requirements(diff: ApiDiff) -> list[Requirement]:
     return found
 
 
+def _model_family(tag: str) -> str:
+    """Return the family of an Ollama tag: ``granite`` for ``granite4.1:3b``."""
+    match = re.match(r"[A-Za-z]+", tag.rsplit("/", 1)[-1])
+    return match.group(0).lower() if match else tag.lower()
+
+
+def _skills_tools_requirement(repo: Path, head: str) -> list[Requirement]:
+    """Return the tools behind the skills checks: SkillEvaluator and the Ollama models that judge duplicates."""
+    requirements = git_show(repo, head, "requirements-skills.txt") or ""
+    pins = git_show(repo, head, ".github/tier2/pins.env") or ""
+    parts: list[str] = []
+    terms: list[str] = []
+    if SKILL_EVALUATOR.search(requirements):
+        vendor = TOOL_VENDOR.search(requirements)
+        parts.append(f"the checks run with {vendor.group(1) + ' ' if vendor else ''}SkillEvaluator")
+        terms.append("SkillEvaluator")
+    judges = dict(JUDGE_MODEL.findall(pins))
+    served = []
+    for key, role in (("OLLAMA_LLM_MODEL", "first judge"), ("OLLAMA_LLM_ALT_MODEL", "second judge")):
+        tag = judges.get(key)
+        if tag:
+            family = _model_family(tag)
+            vendor = MODEL_VENDORS.get(family)
+            served.append(f"{vendor + ' ' if vendor else ''}{tag} ({role})")
+            terms.append(family)
+    if served:
+        parts.append(f"the advisory duplicate check is judged by the Ollama-served models {' and '.join(served)}")
+    if not parts:
+        return []
+    text = f"Skills validation tools: {'; '.join(parts)}. Name them in the same item as the CI jobs"
+    return [Requirement("changed", text, terms, same_item=True)]
+
+
 def _matrix_versions(matrix: str) -> list[str]:
     """Return the Python versions of one side of a ``matrix in ...`` line (``python-version: [ "3.11", "3.12" ]``)."""
     versions: list[str] = []
@@ -929,8 +975,8 @@ def _build_requirement(workflows: list[str]) -> list[Requirement]:
     return [Requirement("changed", f"CI test matrix and jobs: {'; '.join(parts)}. Say so in the CI item", terms)]
 
 
-def _ci_requirement(workflows: list[str]) -> list[Requirement]:
-    """Return the CI jobs whose names say that they are blocking or advisory, and what the test matrix gained."""
+def _ci_requirement(repo: Path, head: str, workflows: list[str]) -> list[Requirement]:
+    """Return the blocking and advisory CI jobs, the tools behind the skills checks and what the test matrix gained."""
     jobs: list[str] = []
     for line in workflows:
         jobs += [match.strip() for match in CI_STATUS_JOB.findall(line)]
@@ -943,7 +989,7 @@ def _ci_requirement(workflows: list[str]) -> list[Requirement]:
         f"CI jobs and their status: {'; '.join(jobs)}. Name each job and say whether it is blocking or advisory",
         words,
     )
-    return [jobs_requirement, *_build_requirement(workflows)]
+    return [jobs_requirement, *_skills_tools_requirement(repo, head), *_build_requirement(workflows)]
 
 
 def _fix_requirements(changes: list[Change], diff: ApiDiff, api_new: Api) -> list[Requirement]:
@@ -1007,7 +1053,7 @@ def must_mention(
         *_extra_requirements(packaging, distribution),
         *_skill_requirement(repo, base, head, new_paths),
         *_signature_requirements(diff),
-        *_ci_requirement(workflows),
+        *_ci_requirement(repo, head, workflows),
         *_fix_requirements(changes, diff, api_new),
     ]
     order = {key: index for index, key in enumerate(SECTION_LABELS)}
