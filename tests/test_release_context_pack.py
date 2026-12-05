@@ -674,7 +674,8 @@ def test_the_must_mention_facts_come_from_the_code_and_are_the_first_section(ana
     assert "requires-python >=3.10 -> >=3.11; dropped Python 3.10" in lines["Python support:"]
     assert lines["Raised minimum:"] == "Raised minimum: pandas >=2.1.4 -> >=3.0.0"
     assert "2 names no longer import from lib.metrics (ImportError at head)" in lines["Moved imports:"]
-    assert "lib.metrics.basic (1 name); lib.metrics.curves (1 name)" in lines["Moved imports:"]
+    assert "lib.metrics.basic (plot_b); lib.metrics.curves (plot_a)" in lines["Moved imports:"]
+    assert "list every moved name" in lines["Moved imports:"]
     assert "New public symbols" in lines["New public"]
     assert "New install extra lib[nlp] (installs sentence-transformers>=3.0.0)" in lines["New install"]
     assert "1 new Agent Skills: one; new installer scripts: install.sh" in lines["1 new"]
@@ -692,7 +693,7 @@ def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
     assert by_start["Python support"].terms == ["3.11", "3.10"]
     assert (by_start["Raised minimum"].terms, by_start["Raised minimum"].same_item) == (["pandas", "3.0.0"], True)
     moved = by_start["Moved imports"]
-    assert moved.terms == ["lib.metrics", "lib.metrics.basic", "lib.metrics.curves"]
+    assert moved.terms == ["lib.metrics", "lib.metrics.basic", "lib.metrics.curves", "plot_a", "plot_b"]
     assert moved.section == "breaking_changes"
     shift = by_start["tags"]
     assert (shift.section, shift.terms, shift.same_item) == ("changed", ["tokenizer", "keyword"], True)
@@ -709,17 +710,23 @@ def test_a_possible_rename_is_information_only(analysis: cp.Analysis):
     assert (renames[0].section, renames[0].terms) == ("fixed", [])
 
 
-def test_only_a_raised_minimum_is_a_must_mention_dependency():
-    """A lowered or unbounded requirement, a new dependency and a cap are not breaking for the reader."""
+def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency():
+    """A lowered or unbounded requirement and a new dependency without a cap are not breaking for the reader."""
     lines = [
         "dependency changed: pandas >=2.1.4 -> >=3.0.0",
         "dependency changed: numpy >=2.0 -> >=1.26",
         "dependency changed: scipy >=1.10 -> <2",
         "dependency added: pyparsing <3.3.0",
+        "dependency added: tqdm >=4",
         "extra [nlp] changed: tqdm >=1 -> >=4",
     ]
     found = cp._dependency_requirements(lines)  # noqa: SLF001
-    assert [item.text for item in found] == ["Raised minimum: pandas >=2.1.4 -> >=3.0.0"]
+    assert [item.text.split(" (")[0] for item in found] == [
+        "Raised minimum: pandas >=2.1.4 -> >=3.0.0",
+        "New upper bound on a dependency: pyparsing <3.3.0",
+    ]
+    cap = found[1]
+    assert (cap.section, cap.terms, cap.same_item) == ("breaking_changes", ["pyparsing", "3.3.0"], True)
 
 
 def test_extras_for_maintainers_are_not_must_mention_but_extras_for_users_are():
@@ -748,12 +755,15 @@ def test_the_install_name_uses_hyphens_like_pip_does(tmp_path: Path):
         ["optional extra added: nlp = sentence-transformers"],
         [],
         [],
+        [],
     )
     assert [item.terms for item in found] == [["data-science-utils[nlp]"]]
 
 
-def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape():
+def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape(tmp_path: Path):
     """Added workflows list the jobs after ``jobs:``; jobs added to a workflow that existed are one line each."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"README.md": "x\n"})
     lines = [
         "workflow added: Skills (.github/workflows/skills.yml); jobs: static: Static validation (blocking); "
         "dedup: Dedup (advisory)",
@@ -761,10 +771,68 @@ def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape():
         "job added in Build: docs: Docs",
         "matrix in Build: os: [ubuntu-latest] -> os: [ubuntu-latest, macos-latest]",
     ]
-    (found,) = cp._ci_requirement(lines)  # noqa: SLF001
+    (found,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
     assert "Static validation (blocking); Dedup (advisory); Lint (non-blocking)" in found.text
     assert found.terms == ["blocking", "advisory"]
-    assert cp._ci_requirement(["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]) == []  # noqa: SLF001
+    docs_only = ["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]
+    assert cp._ci_requirement(tmp_path, "HEAD", docs_only) == []  # noqa: SLF001
+
+
+SKILLS_JOBS = ["workflow added: Skills (.github/workflows/s.yml); jobs: dedup: Dedup (advisory)"]
+REQUIREMENTS_SKILLS = (
+    "# Pinned dependencies for evaluating Agent Skills with NVIDIA SkillEvaluator\nskillevaluator[tier2]==0.9.0\n"
+)
+PINS = 'OLLAMA_LLM_MODEL="granite4.1:3b"\nOLLAMA_LLM_ALT_MODEL="phi4-mini:3.8b"\nOLLAMA_VERSION="v0.40.19"\n'
+
+
+def test_the_tools_behind_the_skills_checks_are_read_from_the_repository_files(tmp_path: Path):
+    """SkillEvaluator comes from requirements-skills.txt and the two judges from the Ollama pins."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(
+        tmp_path,
+        "Start",
+        {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS},
+    )
+    jobs, tools = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert jobs.terms == ["advisory"]
+    assert (tools.section, tools.same_item) == ("changed", True)
+    assert tools.terms == ["SkillEvaluator", "granite", "phi"]
+    assert "the checks run with NVIDIA SkillEvaluator" in tools.text
+    assert "IBM granite4.1:3b (first judge) and Microsoft phi4-mini:3.8b (second judge)" in tools.text
+    assert "same item as the CI jobs" in tools.text
+
+
+def test_a_model_of_an_unknown_family_is_named_by_its_tag_and_nothing_else_is_invented(tmp_path: Path):
+    """Without a vendor in the table the tag stands alone, and without the files there is no tools line."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {".github/tier2/pins.env": 'OLLAMA_LLM_MODEL="mymodel2:7b"\n'})
+    (_, tools) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert tools.terms == ["mymodel"]
+    assert "judged by the Ollama-served models mymodel2:7b (first judge)" in tools.text
+    assert "SkillEvaluator" not in tools.text
+    _commit(tmp_path, "Remove", {".github/tier2/pins.env": None})
+    assert len(cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)) == 1  # noqa: SLF001
+
+
+def _change(title: str, relevance: str = "user") -> cp.Change:
+    return cp.Change("0" * 7, [20], title, "", [], {}, relevance, "library")
+
+
+def test_a_bug_fix_pull_request_that_names_an_existing_function_is_a_must_mention(analysis: cp.Analysis):
+    """The title says which public function was fixed; a function that is new in this release needs no extra line."""
+    changes = [
+        _change("Fix plot_b for empty input (#20)"),
+        _change("fix(metrics): accept lists in plot_a and tags"),
+        _change("Fix: handle nulls in plot_new"),  # new in this release: the Added item covers it
+        _change("Fix Pandas 3 compatibility"),  # no function named
+        _change("Fix plot_b in a test helper", relevance="noise"),
+        _change("Add plot_b option"),  # not a fix
+    ]
+    found = cp._fix_requirements(changes, analysis.api_diff, analysis.api_new)  # noqa: SLF001
+    assert [item.terms for item in found] == [["plot_b"], ["plot_a", "tags"]]
+    assert all(item.section is None and not item.same_item for item in found)
+    assert 'Bug-fix pull request "Fix plot_b for empty input"' in found[0].text
+    assert "#20" not in found[0].text
 
 
 def test_a_release_without_such_changes_has_no_must_mention_lines(release_repo: Path):

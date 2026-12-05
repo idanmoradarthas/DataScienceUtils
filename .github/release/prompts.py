@@ -87,19 +87,23 @@ change twice, not even once in changed and once in fixed.
 - breaking_changes: what makes existing user code fail or behave differently after the upgrade. Dropped Python \
 versions (the new minimum and the dropped versions). Raised minimum versions of dependencies (package, old and new \
 minimum). Import paths that stop working (the old module, that its old import raises ImportError, and every new \
-submodule). Public functions that disappeared. Not here: renamed parameters, exceptions that are newly raised or no \
-longer raised, new or capped dependencies.
+submodule, and the names that moved). Public functions that disappeared. A new upper bound on a dependency \
+(`package<3.3.0`) goes into the raised-minimums item. Not here: renamed parameters, exceptions that are newly raised \
+or no longer raised, new dependencies without an upper bound.
 - added: new public functions, classes, packages and skills. One item per feature group; name every new public symbol \
 of the group in backticks and say what it plots or computes. Name optional extras exactly as the context writes them \
 (`package[extra]`), and name every new Agent Skill and installer script of the MUST-MENTION FACTS.
 - changed: behavior that users can see in existing functions (plots, defaults, new parameters, newly raised \
-exceptions) and user-visible tooling such as CI or skills validation. When a new parameter was inserted before an \
-existing positional one, tell users to pass the later one by keyword.
-- fixed: bug fixes of functions that existed before this release. A parameter that was renamed to match a standard \
+exceptions) and user-visible tooling such as CI or skills validation. A new check that raises ValueError for invalid \
+input belongs here, never under fixed, even when it prevents a confusing crash. When a new parameter was inserted \
+before an existing positional one, tell users to pass the later one by keyword.
+- fixed: bug fixes of functions that existed before this release (a wrong result, a crash on valid input, a function \
+that rejected inputs it should accept). A parameter that was renamed to match a standard \
 (for example scikit-learn) is reported here, with its old name, its new name and its new meaning, not as a breaking \
 change. A fix made while a new function was written belongs to that function: do not report it.
 - CI/CD items: name the workflows, tools and models the workflow files show, and say for each job whether it is \
-blocking (mandatory) or advisory (non-blocking), using the job names. Report CI once, under changed.
+blocking (mandatory) or advisory (non-blocking), using the job names. Report CI once, under changed, in one item that \
+also names the tools and models of the MUST-MENTION FACTS.
 - Leave out: documentation, skill reference syncs, the build system and maintainer tooling (build backend, package \
 manager, test runner, coverage services), dependency bumps other than raised minimums, release and deployment scripts, \
 test-only changes, version bumps, refactors without user-visible effect, and every pull request the context marks as \

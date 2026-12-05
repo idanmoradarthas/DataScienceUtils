@@ -358,6 +358,57 @@ def test_a_missing_must_mention_fact_is_a_problem_for_the_section_and_names_the_
     assert failed.text.startswith("must-mention facts missing: 2 of 3 (Python support; tags)")
 
 
+def test_a_fact_without_a_section_may_be_in_any_section_and_is_repaired_in_changed_or_fixed():
+    """A bug-fix pull request is reported under fixed, or under changed when it is a new check; both are right."""
+    fix = {
+        "section": None,
+        "text": 'Bug-fix pull request "Fix mean_abs for empty input": say what was fixed in mean_abs',
+        "terms": ["mean_abs"],
+        "same_item": False,
+    }
+    facts = {**FACTS, "must_mention": [fix]}
+    pack = PACK + " mean_abs"
+    for key in ("changed", "fixed"):
+        notes = {
+            **GOOD_NOTES,
+            "changed": [],
+            "fixed": [],
+            key: [_item("Empty Input", "`mean_abs` accepts empty input.")],
+        }
+        assert _failed(nc.verify_notes(notes, facts, pack)) == [], key
+    missing = {**GOOD_NOTES, "changed": [], "fixed": []}
+    (failed,) = [check for check in nc.verify_notes(missing, facts, pack) if not check.ok]
+    assert failed.problems == [f"missing from the notes: {fix['text']}"]
+    assert failed.sections == ["changed", "fixed"]
+    same_item = {**fix, "terms": ["mean_abs", "empty"], "same_item": True}
+    split = {
+        **GOOD_NOTES,
+        "changed": [_item("Empty", "Empty input works.")],
+        "fixed": [_item("Abs", "`mean_abs` works.")],
+    }
+    assert any(not check.ok for check in nc.verify_notes(split, {**FACTS, "must_mention": [same_item]}, pack))
+
+
+def test_small_words_of_a_title_are_written_in_lower_case_and_the_first_word_keeps_its_capital():
+    """The small words (and, of, the, ...) of a Title Case title are written in lower case; names and acronyms stay."""
+    assert nc.lower_small_words("Error Analysis And Agent Skills") == ("Error Analysis and Agent Skills", 1)
+    assert nc.lower_small_words("The Plot Of The ROC, With Names") == ("The Plot of the ROC, with Names", 3)
+    assert nc.lower_small_words("And Then Some") == ("And Then Some", 0)
+    assert nc.lower_small_words("Python 3.11 or Newer Required") == ("Python 3.11 or Newer Required", 0)
+    assert nc.lower_small_words("A `The` Item") == ("A `The` Item", 0)
+    notes = {
+        "release_title": "Error Analysis And Agent Skills",
+        "breaking_changes": [_item("Import Paths Of Metrics", "Text And more stays: And.")],
+        "added": [],
+        "changed": [],
+        "fixed": [],
+    }
+    cleaned, actions = nc.postprocess(notes)
+    assert cleaned["release_title"] == "Error Analysis and Agent Skills"
+    assert cleaned["breaking_changes"] == [_item("Import Paths of Metrics", "Text And more stays: And.")]
+    assert actions == ["wrote 2 small word(s) of the titles in lower case"]
+
+
 def test_a_change_described_in_changed_and_in_fixed_is_found_by_its_function_and_its_words():
     """The same function in both sections, in similar words, is a repeat; different changes to it are not."""
     twice = {

@@ -28,6 +28,10 @@ WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 LONG_WORD = re.compile(r"[a-z_][a-z0-9_]{3,}")
 PR_REFERENCE = re.compile(r"(?<!\w)#\d{1,6}\b")
 PR_IN_PARENTHESES = re.compile(r"\s*\((?:(?:PR|pull request)s? )?#\d{1,6}(?:\s*,\s*#\d{1,6})*\)", re.IGNORECASE)
+SMALL_WORD = re.compile(r"^(?P<word>[A-Za-z]+)(?P<tail>[,.;:]*)$")
+SMALL_WORDS = frozenset(
+    {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "via", "vs", "with"}
+)
 PR_WITH_WORD = re.compile(r"\s*(?:PR|pull request) #\d{1,6}\b", re.IGNORECASE)
 LINK = re.compile(r"https?://|\]\(")
 MAINTAINER_TOOLS = re.compile(r"\b(?:tox|hatch|hatchling|uvx?|uv_build|coveralls|codecov)\b", re.IGNORECASE)
@@ -78,14 +82,30 @@ def _sections_with(notes: dict[str, Any], found: Any) -> list[str]:
     return keys + (["release_title"] if found(notes.get("release_title", "")) else [])
 
 
+def lower_small_words(title: str) -> tuple[str, int]:
+    """Write the small words of a Title Case title in lower case ("Error Analysis And Skills" -> "... and ...").
+
+    The first word keeps its capital; so does every word that is not exactly one of the small words.
+    """
+    words = title.split(" ")
+    changed = 0
+    for index in range(1, len(words)):
+        match = SMALL_WORD.match(words[index])
+        if match and match["word"] != match["word"].lower() and match["word"].lower() in SMALL_WORDS:
+            words[index] = match["word"].lower() + match["tail"]
+            changed += 1
+    return " ".join(words), changed
+
+
 def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Remove what code can remove without a model; return the cleaned notes and a line for each kind of change.
 
     Pull request numbers are cut out of every text, bullets whose title is a left-out kind ("Documentation") are
-    dropped, and an item with the same title as an earlier one is dropped. Nothing else is touched.
+    dropped, an item with the same title as an earlier one is dropped, and the small words of a title ("And", "Of") are
+    written in lower case. Nothing else is touched.
     """
     cleaned = dict(notes)
-    removed_numbers = dropped_kinds = dropped_repeats = 0
+    removed_numbers = dropped_kinds = dropped_repeats = lowered = 0
 
     def strip_numbers(text: str) -> str:
         nonlocal removed_numbers
@@ -94,7 +114,13 @@ def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             removed_numbers += count
         return text.strip()
 
-    cleaned["release_title"] = strip_numbers(notes.get("release_title", ""))
+    def tidy(title: str) -> str:
+        nonlocal lowered
+        title, count = lower_small_words(strip_numbers(title))
+        lowered += count
+        return title
+
+    cleaned["release_title"] = tidy(notes.get("release_title", ""))
     seen: set[str] = set()
     for key in SECTION_KEYS:
         kept = []
@@ -106,12 +132,13 @@ def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 dropped_repeats += 1
             else:
                 seen.add(title)
-                kept.append({"title": strip_numbers(item["title"]), "text": strip_numbers(item["text"])})
+                kept.append({"title": tidy(item["title"]), "text": strip_numbers(item["text"])})
         cleaned[key] = kept
     actions = [
         f"removed {removed_numbers} pull request reference(s)" if removed_numbers else "",
         f"dropped {dropped_kinds} bullet(s) of a left-out kind" if dropped_kinds else "",
         f"dropped {dropped_repeats} item(s) with a title that was already used" if dropped_repeats else "",
+        f"wrote {lowered} small word(s) of the titles in lower case" if lowered else "",
     ]
     return cleaned, [line for line in actions if line]
 
@@ -160,16 +187,25 @@ def _passed_or(problems: list[str], sections: list[str], ok_text: str, text: str
 
 
 def _requirement_met(notes: dict[str, Any], requirement: dict[str, Any]) -> bool:
-    """Return True when the notes state a must-mention fact: every term is in the section (or in one item)."""
+    """Return True when the notes state a must-mention fact: every term is in the section (or in one item).
+
+    A requirement without a section may be met in any section of the notes.
+    """
     terms = [term.lower() for term in requirement.get("terms") or []]
     if not terms:
         return True
+    keys = [requirement["section"]] if requirement.get("section") else list(SECTION_KEYS)
     if requirement.get("same_item"):
         return any(
-            all(term in _item_text(item).lower() for term in terms) for item in notes.get(requirement["section"]) or []
+            all(term in _item_text(item).lower() for term in terms) for key in keys for item in notes.get(key) or []
         )
-    text = _section_text(notes, requirement["section"]).lower()
+    text = "\n".join(_section_text(notes, key) for key in keys).lower()
     return all(term in text for term in terms)
+
+
+def _requirement_sections(requirement: dict[str, Any]) -> list[str]:
+    """Return the keys of the notes that a repair of this requirement rewrites."""
+    return [requirement["section"]] if requirement.get("section") else ["changed", "fixed"]
 
 
 def verify_notes(notes: dict[str, Any], facts: dict[str, Any], pack_text: str) -> list[Check]:
@@ -244,8 +280,8 @@ def verify_notes(notes: dict[str, Any], facts: dict[str, Any], pack_text: str) -
     unmet = [item for item in required if not _requirement_met(notes, item)]
     checks.append(
         _passed_or(
-            [f"missing from {LABELS[item['section']]}: {item['text']}" for item in unmet],
-            [item["section"] for item in unmet],
+            [f"missing from {LABELS.get(item['section'], 'the notes')}: {item['text']}" for item in unmet],
+            [key for item in unmet for key in _requirement_sections(item)],
             f"all {len(required)} must-mention facts are in the notes",
             f"must-mention facts missing: {len(unmet)} of {len(required)} ("
             + "; ".join(item["text"].split(":")[0] for item in unmet)
