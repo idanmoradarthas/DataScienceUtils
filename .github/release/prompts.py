@@ -101,9 +101,10 @@ before an existing positional one, tell users to pass the later one by keyword.
 that rejected inputs it should accept). A parameter that was renamed to match a standard \
 (for example scikit-learn) is reported here, with its old name, its new name and its new meaning, not as a breaking \
 change. A fix made while a new function was written belongs to that function: do not report it.
-- CI/CD items: name the workflows, tools and models the workflow files show, and say for each job whether it is \
-blocking (mandatory) or advisory (non-blocking), using the job names. Report CI once, under changed, in one item that \
-also names the tools and models of the MUST-MENTION FACTS.
+- CI/CD items: say for each job whether it is blocking (mandatory) or advisory (non-blocking), using the job names \
+of the workflow files, and say what the test matrix and the jobs of the Build workflow gained (new Python versions, \
+a new operating-system job). Report CI once, under changed, in one item that has all of the MUST-MENTION FACTS about \
+CI. Do not name the models or tools that run inside a check.
 - Leave out: documentation, skill reference syncs, the build system and maintainer tooling (build backend, package \
 manager, test runner, coverage services), dependency bumps other than raised minimums, release and deployment scripts, \
 test-only changes, version bumps, refactors without user-visible effect, and every pull request the context marks as \
@@ -111,9 +112,11 @@ noise.
 - Names: put a name in backticks only when it appears in the context, spelled exactly. Never invent a function, \
 parameter, module, extra or version, and never name an internal helper or an argument that is not in a public \
 signature. When two functions are alike, give each its own parameters; never move a parameter from one to the other.
-- release_title: four to nine words and at most 110 characters, Title Case, naming the biggest user-visible themes \
-of the release (format example from an invented release: "ROC Curve Annotations, Mutual Information and Pandas \
-Support"); no version number, no emoji.
+- release_title: four to nine words and at most 110 characters, Title Case, no version number, no emoji. Name the two \
+or three biggest groups of new public functions of the Added section first, each by its subject as a reader would say \
+it ("Error Analysis", "REC Curves"), then, when imports stopped working, end with the import change ("Submodule \
+Imports"). Never use vague words such as Restructuring, Improvements, Enhancements or Updates (format example from an \
+invented release: "ROC Curve Annotations, Mutual Information, Time Series Plots and Package Imports").
 
 Format example of an item (invented, never copy it): {"title": "Widget Curves", "text": "Added `plot_widget_curve`, \
 which plots the widget response of a regressor against a feature, with optional confidence bands."}"""

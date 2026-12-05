@@ -771,47 +771,44 @@ def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape(tmp_p
         "job added in Build: docs: Docs",
         "matrix in Build: os: [ubuntu-latest] -> os: [ubuntu-latest, macos-latest]",
     ]
-    (found,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    (found,) = cp._ci_requirement(lines)  # noqa: SLF001
     assert "Static validation (blocking); Dedup (advisory); Lint (non-blocking)" in found.text
     assert found.terms == ["blocking", "advisory"]
     docs_only = ["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]
-    assert cp._ci_requirement(tmp_path, "HEAD", docs_only) == []  # noqa: SLF001
+    assert cp._ci_requirement(docs_only) == []  # noqa: SLF001
 
 
-SKILLS_JOBS = ["workflow added: Skills (.github/workflows/s.yml); jobs: dedup: Dedup (advisory)"]
-REQUIREMENTS_SKILLS = (
-    "# Pinned dependencies for evaluating Agent Skills with NVIDIA SkillEvaluator\nskillevaluator[tier2]==0.9.0\n"
-)
-PINS = 'OLLAMA_LLM_MODEL="granite4.1:3b"\nOLLAMA_LLM_ALT_MODEL="phi4-mini:3.8b"\nOLLAMA_VERSION="v0.40.19"\n'
+BUILD_LINES = [
+    "workflow added: Skills Tier 2 (PR) (.github/workflows/s.yml); jobs: dedup: Dedup (advisory)",
+    "job added in Build: skills-installer-windows: skills-installer-windows",
+    "job added in Build: docs: Docs",
+    'matrix in Build: os: [ ubuntu-latest ] / python-version: [ "3.10", "3.11", "3.12" ]'
+    ' -> os: [ ubuntu-latest ] / python-version: [ "3.11", "3.12", "3.13", "3.14" ] / os: [ macos-latest ]',
+]
 
 
-def test_the_tools_behind_the_skills_checks_are_read_from_the_repository_files(tmp_path: Path):
-    """SkillEvaluator comes from requirements-skills.txt and the two judges from the Ollama pins."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    _commit(
-        tmp_path,
-        "Start",
-        {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS},
-    )
-    jobs, tools = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+def test_the_test_matrix_and_operating_system_jobs_of_a_workflow_are_must_mentions():
+    """New Python versions and a new Windows job are named, the versions that stay and the docs job are not."""
+    jobs, build = cp._ci_requirement(BUILD_LINES)  # noqa: SLF001
     assert jobs.terms == ["advisory"]
-    assert (tools.section, tools.same_item) == ("changed", True)
-    assert tools.terms == ["SkillEvaluator", "granite", "phi"]
-    assert "the checks run with NVIDIA SkillEvaluator" in tools.text
-    assert "IBM granite4.1:3b (first judge) and Microsoft phi4-mini:3.8b (second judge)" in tools.text
-    assert "same item as the CI jobs" in tools.text
+    assert (build.section, build.same_item) == ("changed", False)
+    assert build.terms == ["Windows", "3.13", "3.14"]  # in the order of the lines
+    assert "the test matrix of Build now covers Python 3.13, 3.14" in build.text
+    assert "Build has a new Windows job (skills-installer-windows)" in build.text
+    assert "Docs" not in build.text
+    assert "SkillEvaluator" not in build.text
 
 
-def test_a_model_of_an_unknown_family_is_named_by_its_tag_and_nothing_else_is_invented(tmp_path: Path):
-    """Without a vendor in the table the tag stands alone, and without the files there is no tools line."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    _commit(tmp_path, "Start", {".github/tier2/pins.env": 'OLLAMA_LLM_MODEL="mymodel2:7b"\n'})
-    (_, tools) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
-    assert tools.terms == ["mymodel"]
-    assert "judged by the Ollama-served models mymodel2:7b (first judge)" in tools.text
-    assert "SkillEvaluator" not in tools.text
-    _commit(tmp_path, "Remove", {".github/tier2/pins.env": None})
-    assert len(cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)) == 1  # noqa: SLF001
+def test_there_is_no_build_line_when_the_matrix_and_the_jobs_did_not_change():
+    """An unchanged matrix and a job without an operating-system name add no line next to the blocking one."""
+    lines = [
+        BUILD_LINES[0],
+        BUILD_LINES[2],
+        'matrix in Build: python-version: [ "3.12" ] -> python-version: [ "3.12" ]',
+    ]
+    (jobs,) = cp._ci_requirement(lines)  # noqa: SLF001
+    assert jobs.terms == ["advisory"]
+    assert cp._build_requirement(lines) == []  # noqa: SLF001
 
 
 def _change(title: str, relevance: str = "user") -> cp.Change:
