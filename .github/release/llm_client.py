@@ -1,14 +1,12 @@
 """Minimal Ollama client for the release tooling (standard library only).
 
-Ollama is a model server: it answers ``/api/chat`` requests and nothing else. It cannot browse a repository by itself.
-What it can do is *tool calling*: the request lists tools, the model answers with ``message.tool_calls`` instead of
-text, the client runs the tools and sends the results back as ``role: "tool"`` messages. This module is the thin
-transport for that protocol, plus the pieces the release pipeline needs around it:
+Ollama is a model server: it answers ``/api/chat`` requests and nothing else. This module is the thin transport for
+what the release pipeline needs:
 
 * ``show`` / ``ps`` / ``version`` / ``list_models`` to ask the server what a model supports and what is loaded
-  (the ``tools`` capability, the trained context length, the context actually allocated);
-* ``chat`` for one request, with optional ``tools`` and an optional JSON ``schema`` (constrained output) and the
-  server-reported timings, so speed and truncation can be measured instead of guessed;
+  (the trained context length, the context actually allocated);
+* ``chat`` for one request, with an optional JSON ``schema`` (constrained output) and the server-reported timings, so
+  speed and truncation can be measured instead of guessed;
 * ``chat_json`` for schema-validated JSON with one corrective retry.
 
 The default context window of Ollama is small (4096 tokens on a machine without a large GPU), so ``num_ctx`` is always
@@ -17,7 +15,7 @@ sent explicitly with every request.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import http.client
 import json
 import os
@@ -39,10 +37,8 @@ def estimate_tokens(text: str) -> int:
 
 
 def estimate_message_tokens(message: dict[str, Any]) -> int:
-    """Rough token count of one chat message, including the tool calls it carries."""
-    return estimate_tokens(str(message.get("content") or "") + json.dumps(message.get("tool_calls") or [])) + (
-        MESSAGE_OVERHEAD_TOKENS
-    )
+    """Rough token count of one chat message."""
+    return estimate_tokens(str(message.get("content") or "")) + MESSAGE_OVERHEAD_TOKENS
 
 
 class LLMError(RuntimeError):
@@ -111,22 +107,11 @@ def parse_json(text: str) -> Any:
 
 
 @dataclass
-class ToolCall:
-    """One tool call requested by the model."""
-
-    name: str
-    arguments: dict[str, Any]
-    error: str = ""
-
-
-@dataclass
 class ChatResult:
     """One answer of the server, with the numbers it reported about producing it."""
 
     content: str = ""
     thinking: str = ""
-    tool_calls: list[ToolCall] = field(default_factory=list)
-    message: dict[str, Any] = field(default_factory=dict)
     done_reason: str = ""
     prompt_tokens: int = 0
     output_tokens: int = 0
@@ -153,7 +138,6 @@ class Usage:
     calls: int = 0
     retries: int = 0
     failures: int = 0
-    tool_calls: int = 0
     seconds: float = 0.0
     load_seconds: float = 0.0
     prompt_seconds: float = 0.0
@@ -162,40 +146,8 @@ class Usage:
     output_tokens: int = 0
 
 
-def _tool_calls(message: dict[str, Any]) -> list[ToolCall]:
-    """Read ``message.tool_calls``; arguments may arrive as an object or as a JSON string.
-
-    A missing ``tool_calls`` and ``null`` mean "no calls". Anything else that is not a list of objects with a
-    ``function`` object raises :class:`LLMError`: that is a broken reply, not a mistake of the model, so there is
-    nothing to tell the model about it.
-    """
-    entries = message.get("tool_calls")
-    if entries is None:
-        return []
-    if not isinstance(entries, list):
-        raise LLMError("The server sent tool_calls that are not a list")
-    calls: list[ToolCall] = []
-    for entry in entries:
-        function = entry.get("function") if isinstance(entry, dict) else None
-        if not isinstance(function, dict):
-            raise LLMError("The server sent a tool call that is not an object with a 'function' object")
-        raw = function.get("arguments") or {}
-        error = ""
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw) if raw.strip() else {}
-            except json.JSONDecodeError as problem:
-                error = f"arguments are not valid JSON ({problem.msg})"
-                raw = {}
-        if not isinstance(raw, dict):
-            error = "arguments are not an object"
-            raw = {}
-        calls.append(ToolCall(name=str(function.get("name") or ""), arguments=raw, error=error))
-    return calls
-
-
 class OllamaClient:
-    """Talk to one Ollama model: chat, tool calling, schema-constrained JSON and server introspection."""
+    """Talk to one Ollama model: chat, schema-constrained JSON and server introspection."""
 
     def __init__(
         self,
@@ -273,7 +225,7 @@ class OllamaClient:
         return self._request("/api/show", {"model": self.model}, timeout=60)
 
     def capabilities(self) -> list[str]:
-        """Return the capability names the server declares for the model (for example ``completion``, ``tools``)."""
+        """Return the capability names the server declares for the model (for example ``completion``, ``thinking``)."""
         return [str(item) for item in self.show().get("capabilities") or []]
 
     def trained_context_length(self) -> int | None:
@@ -316,11 +268,10 @@ class OllamaClient:
         self,
         messages: list[dict[str, Any]],
         *,
-        tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
     ) -> ChatResult:
-        """Send ``messages`` once. ``tools`` are tool definitions, ``schema`` constrains the answer to JSON.
+        """Send ``messages`` once. ``schema`` constrains the answer to JSON.
 
         ``options`` override the client defaults for this call only (for example ``num_ctx`` in the probe).
         """
@@ -331,33 +282,20 @@ class OllamaClient:
             "options": {**self.options, **(options or {})},
             "keep_alive": self.keep_alive,
         }
-        if tools:
-            payload["tools"] = tools
         if schema is not None:
             payload["format"] = schema
         if self.think is not None:
             payload["think"] = self.think
         started = time.monotonic()
         response = self._post_chat(payload)
-        reply = response.get("message")
-        if reply is None:  # an answer without a message is an empty one
-            reply = {}
-        if not isinstance(reply, dict):
+        message = response.get("message")
+        if message is None:  # an answer without a message is an empty one
+            message = {}
+        if not isinstance(message, dict):
             raise LLMError("The server sent a message that is not an object")
-        message = dict(reply)
-        message.setdefault("role", "assistant")
-        calls = _tool_calls(message)
-        if calls:
-            # The message goes back to the server in the next request, which wants arguments as an object, not text.
-            message["tool_calls"] = [
-                {**entry, "function": {**entry["function"], "arguments": call.arguments}}
-                for entry, call in zip(message["tool_calls"], calls)
-            ]
         result = ChatResult(
             content=str(message.get("content") or ""),
             thinking=str(message.get("thinking") or ""),
-            tool_calls=calls,
-            message=message,
             done_reason=str(response.get("done_reason") or ""),
             prompt_tokens=int(response.get("prompt_eval_count") or 0),
             output_tokens=int(response.get("eval_count") or 0),
@@ -367,7 +305,6 @@ class OllamaClient:
             eval_seconds=float(response.get("eval_duration") or 0) / NANOSECONDS,
         )
         self.usage.calls += 1
-        self.usage.tool_calls += len(result.tool_calls)
         self.usage.seconds += result.seconds
         self.usage.load_seconds += result.load_seconds
         self.usage.prompt_seconds += result.prompt_seconds

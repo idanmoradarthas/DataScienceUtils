@@ -15,6 +15,11 @@ Why these sources, in this order (decided while writing the 1.10.0 release notes
    Commit bodies carry intent and wording, but they describe intermediate states: they are cleaned, capped, and
    checked against the head tree, and a claim such as "added X to module A" is flagged when X lives in module B.
 
+6. A short list of MUST-MENTION FACTS is computed from the same sources and put first: the facts a reader of the notes
+   cannot do without (Python support, raised minimums, every new module of a moved import path, every new public
+   symbol, install extras, new skills, keyword advice for an inserted parameter, blocking and advisory CI jobs). It
+   tells a small model what to include and gives ``notes_checks.py`` something exact to check the notes against.
+
 Everything here is standard library only and read-only. The pack is a prompt-ready text (``context_pack.md``) and a
 machine-readable ``facts.json`` that later steps use to verify the model's answer (every name it mentions must exist).
 """
@@ -702,6 +707,241 @@ def previous_changelog_section(repo: Path, head: str, limit: int = 3500) -> str:
 
 
 # ----------------------------------------------------------------------------------------------------------------
+# Must-mention facts
+# ----------------------------------------------------------------------------------------------------------------
+
+FAILING_IMPORTS = {"ImportError", "ModuleNotFoundError"}
+SECTION_LABELS = {"breaking_changes": "Breaking Changes", "added": "Added", "changed": "Changed", "fixed": "Fixed"}
+DEV_EXTRAS = {"test", "tests", "dev", "docs", "doc", "lint", "build", "typing"}  # extras for maintainers, not users
+DEPENDENCY_CHANGE = re.compile(r"^dependency changed: (?P<name>\S+) (?P<old>.+?) -> (?P<new>.+)$")
+LOWER_BOUND = re.compile(r">=\s*(\d+(?:\.\d+)*)")
+CI_STATUS_JOB = re.compile(r"(?:^|[:;])\s*([^:;]*\((?:blocking|advisory|non-blocking)\))")
+POSITIONAL_SHIFT = re.compile(r"^(?P<new>\S+) inserted before (?P<later>\S+)$")
+INSTALLER = re.compile(r"^install\.\w+$")
+
+
+@dataclass
+class Requirement:
+    """One fact the notes must state.
+
+    ``text`` is the line shown to the model. ``terms`` are what a check looks for in the notes (case does not matter;
+    no terms means the line is information only). ``section`` is the key of the notes section that has to hold the
+    fact (``None``: any section). With ``same_item`` all the terms must be in one item, otherwise in the section.
+    """
+
+    section: str | None
+    text: str
+    terms: list[str] = field(default_factory=list)
+    same_item: bool = False
+
+
+def _count(number: int, noun: str) -> str:
+    """Return ``1 name`` or ``2 names``."""
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+def _lower_bound(spec: str) -> tuple[int, ...] | None:
+    """Return the ``>=`` bound of a requirement such as ``>=3.0.0`` as a tuple of numbers."""
+    match = LOWER_BOUND.search(spec)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def _minimum(spec: str) -> str | None:
+    """Return the text of the ``>=`` bound of a requirement such as ``>=3.0.0`` (here ``3.0.0``)."""
+    match = LOWER_BOUND.search(spec)
+    return match.group(1) if match else None
+
+
+def _python_requirement(packaging: list[str]) -> list[Requirement]:
+    """Return the Python support change (new minimum, dropped versions) from the packaging lines."""
+    found: dict[str, str] = {}
+    for line in packaging:
+        for key in ("requires-python", "python classifiers"):
+            if line.startswith(f"{key}: "):
+                found[key] = line[len(key) + 2 :]
+    if not found:
+        return []
+    terms: list[str] = []
+    parts: list[str] = []
+    if "requires-python" in found:
+        old, _, new = found["requires-python"].partition(" -> ")
+        parts.append(f"requires-python {old} -> {new}")
+        minimum = _minimum(new)
+        if minimum:
+            terms.append(minimum)
+    if "python classifiers" in found:
+        old, _, new = found["python classifiers"].partition(" -> ")
+        before, after = (
+            [v.strip() for v in old.split(",") if v.strip()],
+            [v.strip() for v in new.split(",") if v.strip()],
+        )
+        dropped = [version for version in before if version not in after]
+        if dropped:
+            parts.append(f"dropped Python {', '.join(dropped)}")
+            terms += dropped
+        parts.append(f"supported Python versions now {', '.join(after)}")
+    return [Requirement("breaking_changes", "Python support: " + "; ".join(parts), terms, same_item=False)]
+
+
+def _dependency_requirements(packaging: list[str]) -> list[Requirement]:
+    """Return one requirement per dependency whose minimum version was raised."""
+    found = []
+    for line in packaging:
+        match = DEPENDENCY_CHANGE.match(line)
+        if not match:
+            continue
+        old, new = _lower_bound(match.group("old")), _lower_bound(match.group("new"))
+        if old and new and new > old:
+            minimum = _minimum(match.group("new")) or ""
+            text = f"Raised minimum: {match.group('name')} {match.group('old')} -> {match.group('new')}"
+            found.append(Requirement("breaking_changes", text, [match.group("name"), minimum], same_item=True))
+    return found
+
+
+def _import_requirements(diff: ApiDiff, api_old: Api, api_new: Api) -> list[Requirement]:
+    """Return, per old module whose names no longer import from it, the new modules of those names."""
+    failing = {item.statement for item in diff.legacy_imports if item.outcome in FAILING_IMPORTS}
+    targets: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for move in diff.moved:
+        before, after = api_old.symbols[move.old], api_new.symbols[move.new]
+        if f"from {before.module} import {before.name}" in failing:
+            targets[before.module][after.module].append(before.name)
+    gone: dict[str, list[str]] = defaultdict(list)
+    for qualname in diff.removed:
+        symbol = api_old.symbols[qualname]
+        if f"from {symbol.module} import {symbol.name}" in failing:
+            gone[symbol.module].append(symbol.name)
+    found = []
+    for module in sorted(targets):
+        new_modules = sorted(targets[module])
+        count = sum(len(names) for names in targets[module].values())
+        where = "; ".join(f"{new} ({_count(len(set(targets[module][new])), 'name')})" for new in new_modules)
+        text = (
+            f"Moved imports: {_count(count, 'name')} no longer import from {module} (ImportError at head); "
+            f"they moved to the submodules {where}. Give the old module and name every new submodule"
+        )
+        found.append(Requirement("breaking_changes", text, [module, *new_modules]))
+    for module in sorted(gone):
+        text = f"Removed without replacement from {module}: {', '.join(sorted(gone[module]))}"
+        found.append(Requirement("breaking_changes", text, sorted(gone[module])))
+    return found
+
+
+def _new_symbols_requirement(diff: ApiDiff, api_new: Api) -> list[Requirement]:
+    """Return the list of new public symbols (information only: ``notes_checks`` checks every name)."""
+    if not diff.added:
+        return []
+    by_module: dict[str, list[str]] = defaultdict(list)
+    for qualname in diff.added:
+        symbol = api_new.symbols[qualname]
+        by_module[symbol.module].append(symbol.name)
+    listing = "; ".join(f"{module}: {', '.join(sorted(names))}" for module, names in sorted(by_module.items()))
+    return [Requirement("added", f"New public symbols ({len(diff.added)}), name every one: {listing}")]
+
+
+def _extra_requirements(packaging: list[str], distribution: str) -> list[Requirement]:
+    """Return one requirement per new optional extra a user installs (not the extras for tests and docs)."""
+    found = []
+    for line in packaging:
+        match = re.match(r"^optional extra added: (?P<name>[\w.-]+) = (?P<deps>.*)$", line)
+        if match and match.group("name") not in DEV_EXTRAS:
+            install = f"{distribution}[{match.group('name')}]"
+            found.append(
+                Requirement("added", f"New install extra {install} (installs {match.group('deps')})", [install])
+            )
+    return found
+
+
+def _signature_requirements(diff: ApiDiff) -> list[Requirement]:
+    """Return keyword advice for inserted positional parameters and the possible parameter renames."""
+    found = []
+    for change in diff.signature_changes:
+        function = change.new.rsplit(".", 1)[-1]
+        for shift in change.diff.positional_shift:
+            match = POSITIONAL_SHIFT.match(shift)
+            if match:
+                text = (
+                    f"{function}: the new parameter {match.group('new')} was inserted before {match.group('later')}, "
+                    f"so a call that passed {match.group('later')} by position now breaks: tell users to pass "
+                    f"{match.group('later')} by keyword"
+                )
+                found.append(Requirement("changed", text, [match.group("later"), "keyword"], same_item=True))
+        for rename in change.diff.possible_renames:
+            old, _, new = rename.partition(" -> ")
+            text = (
+                f"{function}: parameter {old} was possibly renamed to {new} (same position and type); report it "
+                f"under fixed with both names only when the pull requests say so"
+            )
+            found.append(Requirement("fixed", text))
+    return found
+
+
+def _ci_requirement(workflows: list[str]) -> list[Requirement]:
+    """Return the CI jobs whose names say that they are blocking or advisory."""
+    jobs: list[str] = []
+    for line in workflows:
+        jobs += [match.strip() for match in CI_STATUS_JOB.findall(line)]
+    jobs = list(dict.fromkeys(jobs))
+    if not jobs:
+        return []
+    words = [word for word in ("blocking", "advisory") if any(word in job for job in jobs)]
+    return [
+        Requirement(
+            "changed",
+            f"CI jobs and their status: {'; '.join(jobs)}. Name each job and say whether it is blocking or advisory",
+            words,
+        )
+    ]
+
+
+def _skill_requirement(repo: Path, base: str, head: str, new_paths: list[str]) -> list[Requirement]:
+    """Return the new Agent Skills (folders of ``skills/``) and the new installer scripts."""
+
+    def skills(ref: str) -> set[str]:
+        listing = git(repo, "ls-tree", "-d", "--name-only", ref, "skills/", check=False)
+        return {line.rsplit("/", 1)[-1] for line in listing.splitlines() if line.strip()}
+
+    names = sorted(skills(head) - skills(base))
+    installers = [path for path in new_paths if INSTALLER.match(path)]
+    if not names and not installers:
+        return []
+    parts = []
+    if names:
+        parts.append(f"{len(names)} new Agent Skills: {', '.join(names)}")
+    if installers:
+        parts.append(f"new installer scripts: {', '.join(installers)}")
+    return [Requirement("added", "; ".join(parts) + ". Name them all", [*names, *installers])]
+
+
+def must_mention(
+    repo: Path,
+    base: str,
+    head: str,
+    package: str,
+    diff: ApiDiff,
+    api_old: Api,
+    api_new: Api,
+    packaging: list[str],
+    workflows: list[str],
+    new_paths: list[str],
+) -> list[Requirement]:
+    """Return the facts the notes must state, computed from the same sources as the rest of the pack."""
+    distribution = re.sub(r"[-_.]+", "-", _read_pyproject(repo, head).get("project", {}).get("name") or package).lower()
+    found = [
+        *_python_requirement(packaging),
+        *_dependency_requirements(packaging),
+        *_import_requirements(diff, api_old, api_new),
+        *_new_symbols_requirement(diff, api_new),
+        *_extra_requirements(packaging, distribution),
+        *_skill_requirement(repo, base, head, new_paths),
+        *_signature_requirements(diff),
+        *_ci_requirement(workflows),
+    ]
+    order = {key: index for index, key in enumerate(SECTION_LABELS)}
+    return sorted(found, key=lambda item: order.get(item.section or "", len(order)))  # stable: ties keep their order
+
+
+# ----------------------------------------------------------------------------------------------------------------
 # Pull requests
 # ----------------------------------------------------------------------------------------------------------------
 
@@ -878,11 +1118,15 @@ class Analysis:
     changes: list[Change]
     previous_changelog: str
     shortstat: str
+    requirements: list[Requirement]
 
 
 def analyze(repo: Path, base: str, head: str, package: str) -> Analysis:
     """Extract every fact of the release range ``base..head``."""
     api_old, api_new = collect_api(repo, base, package), collect_api(repo, head, package)
+    api_diff = diff_api(api_old, api_new)
+    packaging, workflows = diff_packaging(repo, base, head), diff_workflows(repo, base, head)
+    new_paths = new_top_level_paths(repo, base, head)
     return Analysis(
         repo=repo,
         base=base,
@@ -892,13 +1136,16 @@ def analyze(repo: Path, base: str, head: str, package: str) -> Analysis:
         package=package,
         api_old=api_old,
         api_new=api_new,
-        api_diff=diff_api(api_old, api_new),
-        packaging=diff_packaging(repo, base, head),
-        workflows=diff_workflows(repo, base, head),
-        new_paths=new_top_level_paths(repo, base, head),
+        api_diff=api_diff,
+        packaging=packaging,
+        workflows=workflows,
+        new_paths=new_paths,
         changes=collect_changes(repo, base, head, package, api_new),
         previous_changelog=previous_changelog_section(repo, head),
         shortstat=git(repo, "diff", "--shortstat", base, head).strip(),
+        requirements=must_mention(
+            repo, base, head, package, api_diff, api_old, api_new, packaging, workflows, new_paths
+        ),
     )
 
 
@@ -961,6 +1208,13 @@ def _param_diff_text(diff: ParamDiff) -> str:
     if diff.became_required:
         parts.append("now required: " + ", ".join(diff.became_required))
     return "; ".join(parts)
+
+
+def _section_must_mention(analysis: Analysis) -> str:
+    lines = [
+        f"- [{SECTION_LABELS.get(item.section or '', 'any section')}] {item.text}" for item in analysis.requirements
+    ]
+    return "\n".join(lines) or "- none"
 
 
 def _section_range(analysis: Analysis) -> str:
@@ -1049,10 +1303,12 @@ def render(analysis: Analysis, caps: Caps) -> dict[str, str]:
     pr_title = (
         "PULL REQUESTS, oldest first (intent and wording; may describe intermediate states, (!) = contradicts head)"
     )
+    must_title = "MUST-MENTION FACTS (computed from the code; each line has to appear in the notes, in its section)"
     packaging = "\n".join(f"- {line}" for line in analysis.packaging) or "- no change"
     workflows = "\n".join(f"- {line}" for line in analysis.workflows) or "- no change"
     new_paths = "\n".join(f"- {line}" for line in analysis.new_paths) or "- none"
     return {
+        must_title: _section_must_mention(analysis),
         "RANGE": _section_range(analysis),
         api_title: _section_api(analysis, caps),
         "SUPPORT MATRIX AND DEPENDENCIES (pyproject.toml)": packaging,
@@ -1117,6 +1373,7 @@ def facts_for_verification(analysis: Analysis) -> dict:
         "packaging": analysis.packaging,
         "workflows": analysis.workflows,
         "new_paths": analysis.new_paths,
+        "must_mention": [asdict(item) for item in analysis.requirements],
         "pull_requests": [
             {
                 "sha": change.sha,

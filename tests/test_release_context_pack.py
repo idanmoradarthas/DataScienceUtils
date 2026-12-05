@@ -544,6 +544,7 @@ def test_pack_contains_every_section_and_the_key_facts(analysis: cp.Analysis):
     text, info = cp.build_pack(analysis, budget_tokens=16000)
     headings = [line for line in text.splitlines() if re.match(r"## \d+\. ", line)]
     assert [heading.split(". ", 1)[1].split(" (")[0] for heading in headings] == [
+        "MUST-MENTION FACTS",
         "RANGE",
         "PUBLIC API CHANGES",
         "SUPPORT MATRIX AND DEPENDENCIES",
@@ -654,3 +655,130 @@ def test_cli_without_a_release_tag_exits_with_an_error(tmp_path: Path, capsys: p
     _git(tmp_path, "init", "-q")
     assert cp.main(["--repo", str(tmp_path)]) == 2
     assert "no release tag" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- must-mention facts
+
+
+def _lines(analysis: cp.Analysis) -> dict[str, str]:
+    """Return the text of every requirement, keyed by the first words of the line."""
+    return {" ".join(item.text.split()[:2]): item.text for item in analysis.requirements}
+
+
+def test_the_must_mention_facts_come_from_the_code_and_are_the_first_section(analysis: cp.Analysis):
+    """The facts a reader cannot do without are computed, grouped by section, and shown before everything else."""
+    text, _ = cp.build_pack(analysis, budget_tokens=16000)
+    section = text.split("## 1. ")[1].split("\n## 2. ")[0]
+    assert section.startswith("MUST-MENTION FACTS")
+    lines = _lines(analysis)
+    assert "requires-python >=3.10 -> >=3.11; dropped Python 3.10" in lines["Python support:"]
+    assert lines["Raised minimum:"] == "Raised minimum: pandas >=2.1.4 -> >=3.0.0"
+    assert "2 names no longer import from lib.metrics (ImportError at head)" in lines["Moved imports:"]
+    assert "lib.metrics.basic (1 name); lib.metrics.curves (1 name)" in lines["Moved imports:"]
+    assert "New public symbols" in lines["New public"]
+    assert "New install extra lib[nlp] (installs sentence-transformers>=3.0.0)" in lines["New install"]
+    assert "1 new Agent Skills: one; new installer scripts: install.sh" in lines["1 new"]
+    assert "the new parameter sparse was inserted before tokenizer" in lines["tags: the"]
+    assert "pass tokenizer by keyword" in lines["tags: the"]
+    assert "Tier 2" not in section  # the fixture has no Tier 2 jobs
+    assert "Static validation (blocking); Dedup (advisory)" in lines["CI jobs"]
+    sections = [item.section for item in analysis.requirements]
+    assert sections == sorted(sections, key=["breaking_changes", "added", "changed", "fixed"].index)
+
+
+def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
+    """The terms are the exact names and numbers; keyword advice has to be in one item with the shifted parameter."""
+    by_start = {item.text.split(":")[0]: item for item in analysis.requirements}
+    assert by_start["Python support"].terms == ["3.11", "3.10"]
+    assert (by_start["Raised minimum"].terms, by_start["Raised minimum"].same_item) == (["pandas", "3.0.0"], True)
+    moved = by_start["Moved imports"]
+    assert moved.terms == ["lib.metrics", "lib.metrics.basic", "lib.metrics.curves"]
+    assert moved.section == "breaking_changes"
+    shift = by_start["tags"]
+    assert (shift.section, shift.terms, shift.same_item) == ("changed", ["tokenizer", "keyword"], True)
+    assert by_start["CI jobs and their status"].terms == ["blocking", "advisory"]
+    assert by_start["New install extra lib[nlp] (installs sentence-transformers>=3.0.0)"].terms == ["lib[nlp]"]
+    assert by_start["1 new Agent Skills"].terms == ["one", "install.sh"]
+
+
+def test_a_possible_rename_is_information_only(analysis: cp.Analysis):
+    """A rename found by position and type may be wrong, so the notes are not required to repeat it."""
+    renames = [item for item in analysis.requirements if "possibly renamed" in item.text]
+    assert len(renames) == 1
+    assert "add_line was possibly renamed to plot_chance_level" in renames[0].text
+    assert (renames[0].section, renames[0].terms) == ("fixed", [])
+
+
+def test_only_a_raised_minimum_is_a_must_mention_dependency():
+    """A lowered or unbounded requirement, a new dependency and a cap are not breaking for the reader."""
+    lines = [
+        "dependency changed: pandas >=2.1.4 -> >=3.0.0",
+        "dependency changed: numpy >=2.0 -> >=1.26",
+        "dependency changed: scipy >=1.10 -> <2",
+        "dependency added: pyparsing <3.3.0",
+        "extra [nlp] changed: tqdm >=1 -> >=4",
+    ]
+    found = cp._dependency_requirements(lines)  # noqa: SLF001
+    assert [item.text for item in found] == ["Raised minimum: pandas >=2.1.4 -> >=3.0.0"]
+
+
+def test_extras_for_maintainers_are_not_must_mention_but_extras_for_users_are():
+    """The test and docs extras are not for users; every other new extra is named with its install name."""
+    lines = [
+        "optional extra added: test = pytest==9.2.0",
+        "optional extra added: docs = sphinx",
+        "optional extra added: umap = umap-learn>=0.5.5",
+    ]
+    found = cp._extra_requirements(lines, "data-science-utils")  # noqa: SLF001
+    assert [item.terms for item in found] == [["data-science-utils[umap]"]]
+
+
+def test_the_install_name_uses_hyphens_like_pip_does(tmp_path: Path):
+    """``pyproject.toml`` may spell the name with underscores or dots; users install it with hyphens."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"pyproject.toml": '[project]\nname = "Data_Science.Utils"\n', "lib/__init__.py": ""})
+    found = cp.must_mention(
+        tmp_path,
+        "HEAD",
+        "HEAD",
+        "lib",
+        cp.diff_api(cp.Api(), cp.Api()),
+        cp.Api(),
+        cp.Api(),
+        ["optional extra added: nlp = sentence-transformers"],
+        [],
+        [],
+    )
+    assert [item.terms for item in found] == [["data-science-utils[nlp]"]]
+
+
+def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape():
+    """Added workflows list the jobs after ``jobs:``; jobs added to a workflow that existed are one line each."""
+    lines = [
+        "workflow added: Skills (.github/workflows/skills.yml); jobs: static: Static validation (blocking); "
+        "dedup: Dedup (advisory)",
+        "job added in Build: lint: Lint (non-blocking)",
+        "job added in Build: docs: Docs",
+        "matrix in Build: os: [ubuntu-latest] -> os: [ubuntu-latest, macos-latest]",
+    ]
+    (found,) = cp._ci_requirement(lines)  # noqa: SLF001
+    assert "Static validation (blocking); Dedup (advisory); Lint (non-blocking)" in found.text
+    assert found.terms == ["blocking", "advisory"]
+    assert cp._ci_requirement(["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]) == []  # noqa: SLF001
+
+
+def test_a_release_without_such_changes_has_no_must_mention_lines(release_repo: Path):
+    """Nothing to say is ``- none``, and the facts carry an empty list."""
+    quiet = cp.analyze(release_repo, "HEAD", "HEAD", "lib")
+    assert quiet.requirements == []
+    text, _ = cp.build_pack(quiet, budget_tokens=16000)
+    assert "MUST-MENTION FACTS" in text
+    assert "in its section)\n- none" in text
+    assert cp.facts_for_verification(quiet)["must_mention"] == []
+
+
+def test_the_facts_carry_the_requirements_for_the_checks(analysis: cp.Analysis):
+    """``facts.json`` holds the same requirements as plain data, with their terms."""
+    facts = json.loads(json.dumps(cp.facts_for_verification(analysis)))
+    assert [item["section"] for item in facts["must_mention"]] == [item.section for item in analysis.requirements]
+    assert all({"section", "text", "terms", "same_item"} == set(item) for item in facts["must_mention"])

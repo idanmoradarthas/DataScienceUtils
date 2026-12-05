@@ -66,7 +66,7 @@ def test_inputs_reach_the_shell_only_through_environment_variables():
     assert len(blocks) >= 6
     for block in blocks:
         assert "${{" not in block, f"an expression is interpolated into a script:\n{block}"
-    for name in ("model", "base", "threads", "max_answer_tokens", "pack_tokens", "time_limit_minutes"):
+    for name in ("model", "base", "threads", "max_answer_tokens", "pack_tokens", "time_limit_minutes", "repair"):
         assert re.search(rf"^\s+\w+: \$\{{\{{ inputs\.{name} \}}\}}$", TEXT, re.MULTILINE), name
 
 
@@ -113,20 +113,56 @@ def test_every_generator_option_it_passes_is_accepted_by_the_generator():
     assert step
     used = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", step.group(1)))
     accepted = {option for action in gc.build_parser()._actions for option in action.option_strings}
-    assert {"--model", "--mode", "--num-ctx", "--num-predict", "--num-thread", "--think", "--base"} <= used
+    assert {"--model", "--num-ctx", "--num-predict", "--num-thread", "--think", "--base", "--no-repair"} <= used
     assert used <= accepted, used - accepted
 
 
+def _input_block(name: str) -> str:
+    """Return the text of one ``workflow_dispatch`` input."""
+    block = re.search(rf"^      {name}:\n(.*?)(?=^      \w+:\n|^permissions:)", TEXT, re.DOTALL | re.MULTILINE)
+    assert block, name
+    return block.group(1)
+
+
 def test_the_inputs_offered_for_choices_are_accepted_by_the_generator():
-    """The ``mode`` and ``think`` choices are values the generator understands."""
+    """The ``think`` choices are values the generator understands."""
+    actions = {action.dest: action for action in gc.build_parser()._actions}
+    options = re.findall(r'^          - "?([\w]+)"?$', _input_block("think"), re.MULTILINE)
+    assert options
+    assert set(options) <= set(actions["think"].choices)
+
+
+def test_the_defaults_are_the_settings_of_the_winning_run_and_agree_with_the_generator():
+    """Qwen3.8-27B with thinking off, a 32768-token window and a 4096-token answer; the generator has the same."""
+
+    def default(name: str) -> str:
+        found = re.search(r'^        default: "?([^"\n]+)"?$', _input_block(name), re.MULTILINE)
+        assert found, name
+        return found.group(1)
+
+    assert default("model") == gc.DEFAULT_MODEL == "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
+    assert int(default("num_ctx")) == gc.DEFAULT_NUM_CTX == 32768
+    assert int(default("max_answer_tokens")) == gc.DEFAULT_NUM_PREDICT == 4096
+    assert (default("think"), default("kv_cache"), default("repair")) == ("off", "f16", "true")
+    assert default("time_limit_minutes") == "240"
     parser = gc.build_parser()
-    actions = {action.dest: action for action in parser._actions}
-    for name, dest in (("mode", "mode"), ("think", "think")):
-        block = re.search(rf"^      {name}:\n(.*?)(?=^      \w+:\n|^permissions:)", TEXT, re.DOTALL | re.MULTILINE)
-        assert block
-        options = re.findall(r'^          - "?([\w]+)"?$', block.group(1), re.MULTILINE)
-        assert options
-        assert set(options) <= set(actions[dest].choices), (name, options)
+    assert parser.parse_args([]).model == gc.DEFAULT_MODEL
+    assert parser.parse_args([]).think == "off"
+    assert parser.parse_args([]).repair is True
+    assert parser.parse_args(["--no-repair"]).repair is False
+
+
+def test_the_repair_switch_reaches_the_generator_only_as_an_option_set_by_the_script():
+    """``repair`` arrives as an environment variable; the script adds ``--no-repair`` unless it is exactly ``true``."""
+    assert 'if [ "$REPAIR" != "true" ]; then args+=(--no-repair); fi' in TEXT
+
+
+def test_the_old_exploration_modes_are_gone():
+    """The model gets the context pack in one request; there is no ``mode`` input and no tool-using agent."""
+    assert not re.search(r"^      mode:$", TEXT, re.MULTILINE)
+    assert not re.search(r"--mode(?![a-z])", TEXT)
+    assert not (REPO_ROOT / ".github" / "release" / "agent.py").exists()
+    assert not (REPO_ROOT / ".github" / "release" / "repo_tools.py").exists()
 
 
 def test_the_job_time_limit_is_a_choice_and_the_model_request_gets_all_but_thirty_minutes_of_it():
