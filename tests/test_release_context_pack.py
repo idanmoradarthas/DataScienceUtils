@@ -451,6 +451,25 @@ def test_a_parameter_that_became_keyword_only_is_reported_in_the_pack(tmp_path: 
     assert "pkg.m.f: parameter kind changed: b: positional-or-keyword -> keyword-only" in pack
 
 
+def test_every_new_parameter_of_an_existing_function_is_a_must_mention_in_backticks(tmp_path: Path):
+    """The names are required in backticks, so a common word such as ``order`` cannot be met by accident."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(
+        repo, "Initial", {"pkg/__init__.py": "", "pkg/m.py": "def f(a):\n    return a\n\n\ndef g(a):\n    return a\n"}
+    )
+    _git(repo, "tag", "1.0.0")
+    new = "def f(a, order=None, *, chance_level_kw=None):\n    return a\n\n\ndef g(a):\n    return a\n"
+    _commit(repo, "Add parameters to f (#2)", {"pkg/m.py": new})
+    analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
+    (requirement,) = [item for item in analysis.requirements if "new parameters" in item.text]
+    assert requirement.section is None
+    assert requirement.terms == ["`order`", "`chance_level_kw`"]
+    assert requirement.text.startswith("f: new parameters order, chance_level_kw.")
+    assert "g:" not in requirement.text
+
+
 def test_a_docstring_change_after_the_first_paragraph_is_an_implementation_change(tmp_path: Path):
     """Only the parameter list of a docstring changed (the summary line did not): it must not be missed."""
     repo = tmp_path / "repo"
@@ -684,7 +703,8 @@ def test_the_must_mention_facts_come_from_the_code_and_are_the_first_section(ana
     assert "Tier 2" not in section  # the fixture has no Tier 2 jobs
     assert "Static validation (blocking); Dedup (advisory)" in lines["CI jobs"]
     sections = [item.section for item in analysis.requirements]
-    assert sections == sorted(sections, key=["breaking_changes", "added", "changed", "fixed"].index)
+    order = ["breaking_changes", "added", "changed", "fixed", None]
+    assert sections == sorted(sections, key=order.index)  # a fact without a section comes last
 
 
 def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
@@ -695,8 +715,10 @@ def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
     moved = by_start["Moved imports"]
     assert moved.terms == ["lib.metrics", "lib.metrics.basic", "lib.metrics.curves", "plot_a", "plot_b"]
     assert moved.section == "breaking_changes"
-    shift = by_start["tags"]
+    shift = next(item for item in analysis.requirements if "was inserted before" in item.text)
     assert (shift.section, shift.terms, shift.same_item) == ("changed", ["tokenizer", "keyword"], True)
+    parameters = {item.text.split(":")[0]: item for item in analysis.requirements if ": new parameters " in item.text}
+    assert (parameters["tags"].section, parameters["tags"].terms) == (None, ["`sparse`"])
     assert by_start["CI jobs and their status"].terms == ["blocking", "advisory"]
     assert by_start["New install extra lib[nlp] (installs sentence-transformers>=3.0.0)"].terms == ["lib[nlp]"]
     assert by_start["1 new Agent Skills"].terms == ["one", "install.sh"]
@@ -782,7 +804,7 @@ SKILLS_JOBS = ["workflow added: Skills (.github/workflows/s.yml); jobs: dedup: D
 REQUIREMENTS_SKILLS = (
     "# Pinned dependencies for evaluating Agent Skills with NVIDIA SkillEvaluator\nskillevaluator[tier2]==0.9.0\n"
 )
-PINS = 'OLLAMA_LLM_MODEL="granite4.1:3b"\nOLLAMA_LLM_ALT_MODEL="phi4-mini:3.8b"\nOLLAMA_VERSION="v0.40.19"\n'
+PINS = 'OLLAMA_LLM_MODEL="granite4.1:3b"\nOLLAMA_LLM_ALT_MODEL="phi4-mini:3.8b"\nOLLAMA_VERSION="v0.40.21"\n'
 
 
 def test_the_tools_behind_the_skills_checks_are_read_from_the_repository_files(tmp_path: Path):

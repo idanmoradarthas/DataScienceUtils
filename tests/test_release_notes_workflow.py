@@ -1,8 +1,9 @@
 """Guards for ``.github/workflows/release-notes.yml``: the first workflow of the release chain.
 
 The workflow cannot run in the tests (it needs a runner and a model), so these tests read its text. They protect what
-matters most: it is listed first, it can only be started by hand, it has no write access and no secret, user input never
-reaches a shell script as text, and every file and option it uses exists.
+matters most: it is listed first, it can only be started by hand, the job that runs the model has no write access and
+no secret, the only job that writes (it opens the changelog pull request) runs no model, user input never reaches a
+shell script as text, and every file and option it uses exists.
 """
 
 from __future__ import annotations
@@ -15,8 +16,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-notes.yml"
 sys.path.insert(0, str(REPO_ROOT / ".github" / "release"))
 import generate_changelog as gc  # noqa: E402
+import release_files as rf  # noqa: E402
 
 TEXT = WORKFLOW.read_text(encoding="utf-8")
+
+
+def _job(name: str) -> str:
+    """Return the text of one job of the workflow (from its ``  name:`` line to the next job or the end)."""
+    found = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:\n|\Z)", TEXT, re.DOTALL | re.MULTILINE)
+    assert found, name
+    return found.group(1)
 
 
 def _run_blocks() -> list[str]:
@@ -46,18 +55,69 @@ def test_the_name_puts_it_first_in_the_actions_list_and_says_to_run_it_first():
     assert name
     assert name.group(1).startswith("1. Release")
     assert "run first" in name.group(1).lower()
+    assert "changelog" in name.group(1).lower()
 
 
-def test_it_starts_only_by_hand_and_has_read_only_access_and_no_secrets():
-    """No push, pull request or schedule trigger, ``contents: read`` only, and no secret or token anywhere."""
+def test_it_starts_only_by_hand_and_only_the_pull_request_job_can_write():
+    """No push, pull request or schedule trigger; ``contents: read`` for the workflow; one job asks for more."""
     triggers = re.search(r"^on:\n((?:[ \t]+.*\n|\n)+)", TEXT, re.MULTILINE)
     assert triggers
     assert re.findall(r"^  ([a-z_]+):", triggers.group(1), re.MULTILINE) == ["workflow_dispatch"]
     permissions = re.search(r"^permissions:\n((?:  .*\n)+)", TEXT, re.MULTILINE)
     assert permissions
     assert permissions.group(1).strip() == "contents: read"
+    assert re.findall(r"^  ([\w-]+):\n", TEXT[TEXT.index("\njobs:") :], re.MULTILINE) == ["draft", "changelog-pr"]
+    assert "permissions:" not in _job("draft")
+    write = re.search(r"^    permissions:\n((?:      .*\n)+)", _job("changelog-pr"), re.MULTILINE)
+    assert write
+    assert write.group(1).split() == ["contents:", "write", "pull-requests:", "write"]
+
+
+def test_the_job_that_runs_the_model_has_no_token_and_no_secret():
+    """The draft job installs Ollama and runs the model; it gets neither a secret nor the token of the run."""
+    draft = _job("draft")
     assert "secrets." not in TEXT
-    assert "GITHUB_TOKEN" not in TEXT
+    for word in ("GH_TOKEN", "github.token", "GITHUB_TOKEN", "gh pr", "git push", "git commit"):
+        assert word not in draft, word
+
+
+def test_the_pull_request_job_runs_no_model_and_nothing_the_model_wrote():
+    """It starts only after the draft job, only on the default branch, and only calls ``release_files.py`` and git."""
+    job = _job("changelog-pr")
+    assert "needs: draft" in job
+    assert "inputs.open_pull_request && github.ref_name == github.event.repository.default_branch" in job
+    for word in ("ollama", "generate_changelog", "pull_llm", "install_ollama", "setup-python", "pip install"):
+        assert word not in job.lower(), word
+    assert re.findall(r"python3? (\S+)", job) == [".github/release/release_files.py"]
+    assert "GH_TOKEN: ${{ github.token }}" in job
+    assert "--force" not in job
+    assert not re.search(r"git push\b.*(?: -f\b|\+)", job)
+    assert "ref: ${{ github.sha }}" in job  # the commit that was drafted, not the tip of the branch
+
+
+def test_the_pull_request_job_takes_the_files_of_the_draft_job_and_commits_what_the_script_wrote():
+    """The artifact name is the one the draft job uploads, and the committed paths are the ones the script writes."""
+    name = "release-notes-${{ github.run_id }}-${{ github.run_attempt }}"
+    assert f"name: {name}" in _job("draft")
+    assert f"name: {name}" in _job("changelog-pr")
+    job = _job("changelog-pr")
+    assert 'git add CHANGELOG.md ".github/release/notes/${VERSION}.json"' in job
+    assert rf.DEFAULT_CHANGELOG.as_posix() == "CHANGELOG.md"
+    assert rf.DEFAULT_RECORDS.as_posix() == ".github/release/notes"
+    assert "--draft" in job  # a draft whose checks found problems is opened as a draft pull request
+
+
+def test_the_options_and_outputs_the_pull_request_job_uses_exist_in_the_script():
+    """``release_files.py apply`` accepts every option the workflow passes and prints every output it reads."""
+    job = _job("changelog-pr")
+    used = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", job.split("release_files.py apply")[1].split("- name:")[0]))
+    apply = rf.build_parser()._subparsers._group_actions[0].choices["apply"]  # noqa: SLF001
+    accepted = {option for action in apply._actions for option in action.option_strings}  # noqa: SLF001
+    assert {"--notes-dir", "--pr-body-file", "--github-output"} <= used
+    assert used <= accepted, used - accepted
+    read = set(re.findall(r"steps\.notes\.outputs\.(\w+)", job))
+    assert read == {"version", "branch", "problems"}
+    assert read <= {"version", "tag", "title", "branch", "problems"}
 
 
 def test_inputs_reach_the_shell_only_through_environment_variables():
@@ -66,7 +126,16 @@ def test_inputs_reach_the_shell_only_through_environment_variables():
     assert len(blocks) >= 6
     for block in blocks:
         assert "${{" not in block, f"an expression is interpolated into a script:\n{block}"
-    for name in ("model", "base", "threads", "max_answer_tokens", "pack_tokens", "time_limit_minutes", "repair"):
+    for name in (
+        "model",
+        "base",
+        "threads",
+        "max_answer_tokens",
+        "pack_tokens",
+        "time_limit_minutes",
+        "repair",
+        "open_pull_request",
+    ):
         assert re.search(rf"^\s+\w+: \$\{{\{{ inputs\.{name} \}}\}}$", TEXT, re.MULTILINE), name
 
 
@@ -80,7 +149,9 @@ def test_the_model_name_is_validated_before_anything_runs():
 def test_every_action_is_pinned_to_a_version_tag():
     """``uses:`` entries carry a version tag, in line with the other workflows."""
     uses = re.findall(r"^\s+(?:- )?uses: (\S+)$", TEXT, re.MULTILINE)
-    assert {"actions/checkout", "actions/setup-python", "actions/upload-artifact"} <= {u.split("@")[0] for u in uses}
+    assert {"actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact"} <= {
+        u.split("@")[0] for u in uses
+    }
     for action in uses:
         assert re.fullmatch(r"[\w./-]+@v\d+(\.\d+)*", action), action
 
@@ -102,7 +173,11 @@ def test_it_uses_the_shared_ollama_installer_and_the_documented_server_settings(
 def test_every_file_it_calls_exists():
     """Scripts named in the workflow are in the repository."""
     paths = set(re.findall(r"\.github/[\w./-]+\.(?:sh|py)", TEXT))
-    assert paths >= {".github/release/generate_changelog.py", ".github/tier2/install_ollama.sh"}
+    assert paths >= {
+        ".github/release/generate_changelog.py",
+        ".github/release/release_files.py",
+        ".github/tier2/install_ollama.sh",
+    }
     for path in paths:
         assert (REPO_ROOT / path).is_file(), path
 

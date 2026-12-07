@@ -1,11 +1,28 @@
-# Release chain, step 1 of the release process: draft the CHANGELOG section and the release title.
+# Release chain, step 1 of the release process: write the CHANGELOG section and the release title, then open a pull
+# request that carries them.
 #
 # The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
-#   1. Release - Draft release notes   (this one: a model served by Ollama writes the notes; nothing is published)
-#   2. ...                             (later: build and publish the packages)
+#   1. Release - Write the changelog and open its pull request   (this one)
+#   2. ...                                                       (later: the release page, the packages, the posts)
 #
-# The run prints the result to the log between "===== RELEASE (copy from here) =====" and "===== END =====" and puts it
-# in the job summary. Nothing is committed, tagged or published, and no secret is used: the job has read access only.
+# Two jobs, so that the part that runs a model never has write access:
+#   draft         Ollama and the model write the notes (read-only: contents: read, no secret). The result is printed to
+#                 the log between "===== RELEASE (copy from here) =====" and "===== END =====", put in the job summary
+#                 and uploaded as an artifact.
+#   changelog-pr  Needs only the artifact. It runs no model and nothing that the model wrote: release_files.py reads the
+#                 files as text and JSON, adds the section to CHANGELOG.md, writes the record of the release (tag, date
+#                 and release title) to .github/release/notes/<version>.json, pushes the branch release-notes/v<version>
+#                 and opens the pull request (a draft one when the checks of the draft found problems). It has the
+#                 write access that this needs (contents and pull-requests) and nothing else, and it uses the token of
+#                 the run, no other secret. It runs only on the default branch, and never force-pushes.
+#
+# What the next workflows read after the pull request is merged: the section of CHANGELOG.md is the text of the release
+# page and of the posts, and the record holds the tag (v<version>) and the release title:
+#     python .github/release/release_files.py show 1.10.0 --field title      (also: tag, date, body, section, json)
+#
+# Two things to know about pull requests that a workflow opens. GitHub must be allowed to open them: Settings, Actions,
+# General, "Allow GitHub Actions to create and approve pull requests". And GitHub does not start the checks of such a
+# pull request: close it and reopen it once, and they start.
 #
 # The runner is a GitHub-hosted ubuntu-latest machine (4 vCPUs, 16 GB RAM, no GPU for public repositories), so the model
 # runs on the CPU. The defaults of the inputs are the settings of the run that won the blind comparison of the models
@@ -23,8 +40,8 @@
 # Ollama is installed by .github/tier2/install_ollama.sh, the same script and the same pinned version (pins.env) as the
 # Tier 2 skills workflow.
 
-name: "1. Release - Draft release notes (run first)"
-run-name: "Draft release notes with ${{ inputs.model }}"
+name: "1. Release - Write the changelog and open its pull request (run first)"
+run-name: "Changelog for the next release with ${{ inputs.model }}"
 
 on:
   workflow_dispatch:
@@ -99,7 +116,13 @@ on:
         required: false
         type: string
         default: ""
+      open_pull_request:
+        description: "After the draft, open the changelog pull request (only on the default branch; elsewhere the draft is only printed)"
+        required: true
+        type: boolean
+        default: true
 
+# Read access for every job; the pull request job asks for more by itself.
 permissions:
   contents: read
 
@@ -113,7 +136,7 @@ defaults:
 
 jobs:
   draft:
-    name: "Draft the notes with ${{ inputs.model }}"
+    name: "Draft the notes with ${{ inputs.model }} (read-only)"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}
     env:
@@ -224,3 +247,85 @@ jobs:
           path: release-notes-out/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Say what happens next
+        if: always()
+        env:
+          OPEN_PR: ${{ inputs.open_pull_request }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$OPEN_PR" != "true" ]; then
+            echo "The pull request step was switched off: the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$BRANCH_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "This run is on $BRANCH_NAME, not on $DEFAULT_BRANCH: no pull request is opened, the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "If the draft is complete, the next job opens the changelog pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  changelog-pr:
+    name: "Open the changelog pull request"
+    needs: draft
+    # Only on the default branch: the files of the pull request come from this checkout, and a release is not made from
+    # another branch. Run from another branch to look at a draft only.
+    if: ${{ inputs.open_pull_request && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The commit that was drafted, not the tip of the branch, which may have moved on.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-notes-out
+
+      # Reads the files as text and JSON and writes CHANGELOG.md, the record of the release and the text of the pull
+      # request. Nothing from the model is run or put in a command line.
+      - name: Write the notes into the repository files
+        id: notes
+        run: |
+          python3 .github/release/release_files.py apply \
+            --notes-dir release-notes-out \
+            --pr-body-file "$RUNNER_TEMP/pr-body.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Push the branch and open the pull request
+        env:
+          VERSION: ${{ steps.notes.outputs.version }}
+          BRANCH: ${{ steps.notes.outputs.branch }}
+          PROBLEMS: ${{ steps.notes.outputs.problems }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" > /dev/null; then
+            echo "::error title=The branch exists::$BRANCH is already on GitHub. Close its pull request, delete the branch and run this workflow again."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add CHANGELOG.md ".github/release/notes/${VERSION}.json"
+          git commit -m "docs(changelog): release notes for $VERSION"
+          git push origin "$BRANCH"
+          args=(--base "$BASE_BRANCH" --head "$BRANCH" --title "docs(changelog): release notes for $VERSION" --body-file "$RUNNER_TEMP/pr-body.md")
+          if [ "$PROBLEMS" != "0" ]; then args+=(--draft); fi
+          if ! url=$(gh pr create "${args[@]}" 2> "$RUNNER_TEMP/gh-error.txt"); then
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            echo "::error title=No pull request::The branch $BRANCH is pushed. If the message above says that GitHub Actions is not permitted to create pull requests, turn on 'Allow GitHub Actions to create and approve pull requests' (Settings, Actions, General) and open the pull request from the branch."
+            exit 1
+          fi
+          echo "Pull request: $url"
+          {
+            echo "### Changelog pull request"
+            echo "$url"
+            echo
+            echo "GitHub does not start the checks of a pull request that a workflow opened: close it and reopen it once."
+          } >> "$GITHUB_STEP_SUMMARY"

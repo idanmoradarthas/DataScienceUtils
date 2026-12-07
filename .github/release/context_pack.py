@@ -17,9 +17,10 @@ Why these sources, in this order (decided while writing the 1.10.0 release notes
 
 6. A short list of MUST-MENTION FACTS is computed from the same sources and put first: the facts a reader of the notes
    cannot do without (Python support, raised minimums, every new module of a moved import path, every new public
-   symbol, install extras, new skills, keyword advice for an inserted parameter, blocking and advisory CI jobs, the
-   tools behind them, what the test matrix gained, bug-fix pull requests that name a public function). It tells a
-   small model what to include and gives ``notes_checks.py`` something exact to check the notes against.
+   symbol, install extras, new skills, keyword advice for an inserted parameter, every new parameter of an existing
+   function, blocking and advisory CI jobs, the tools behind them, what the test matrix gained, bug-fix pull requests
+   that name a public function). It tells a small model what to include and gives ``notes_checks.py`` something exact
+   to check the notes against.
 
 Everything here is standard library only and read-only. The pack is a prompt-ready text (``context_pack.md``) and a
 machine-readable ``facts.json`` that later steps use to verify the model's answer (every name it mentions must exist).
@@ -910,6 +911,19 @@ def _signature_requirements(diff: ApiDiff) -> list[Requirement]:
     return found
 
 
+def _parameter_requirements(diff: ApiDiff) -> list[Requirement]:
+    """Return one requirement per existing public function that gained parameters: every new name must be stated."""
+    found = []
+    for change in diff.signature_changes:
+        names = [match.group(0) for param in change.diff.added if (match := IDENTIFIER_WORD.match(param.lstrip("*")))]
+        if not names:
+            continue
+        function = change.new.rsplit(".", 1)[-1]
+        text = f"{function}: new parameters {', '.join(names)}. Name each one in backticks and say what it is for"
+        found.append(Requirement(None, text, [f"`{name}`" for name in names]))
+    return found
+
+
 def _model_family(tag: str) -> str:
     """Return the family of an Ollama tag: ``granite`` for ``granite4.1:3b``."""
     match = re.match(r"[A-Za-z]+", tag.rsplit("/", 1)[-1])
@@ -1053,6 +1067,7 @@ def must_mention(
         *_extra_requirements(packaging, distribution),
         *_skill_requirement(repo, base, head, new_paths),
         *_signature_requirements(diff),
+        *_parameter_requirements(diff),
         *_ci_requirement(repo, head, workflows),
         *_fix_requirements(changes, diff, api_new),
     ]
