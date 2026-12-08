@@ -750,6 +750,8 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
     """A lowered requirement and a new dependency without a cap are not breaking; a cap that was just added is."""
     lines = [
         "dependency changed: pandas >=2.1.4 -> >=3.0.0",
+        "dependency changed: seaborn >=2.0 -> >=2.0.0",
+        "dependency changed: networkx >=2.0 -> >=2.0.1",
         "dependency changed: numpy >=2.0 -> >=1.26",
         "dependency changed: scipy >=1.10 -> <2",
         "dependency changed: rich >=13 -> >=13,<14",
@@ -765,6 +767,7 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
     found = cp._dependency_requirements(lines)  # noqa: SLF001
     assert [item.text.split(" (")[0] for item in found] == [
         "Raised minimum: pandas >=2.1.4 -> >=3.0.0",
+        "Raised minimum: networkx >=2.0 -> >=2.0.1",  # a real increase; seaborn's 2.0 -> 2.0.0 is the same version
         "New upper bound on a dependency: scipy <2",
         "New upper bound on a dependency: rich >=13,<14",  # keeps its minimum, gains a cap
         "New upper bound on a dependency: pytest >=7,<8",  # a cap that got stricter
@@ -773,7 +776,7 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
     ]  # attrs only moved its cap up, jinja's <3 became <=3 and click's <9.0 is <9: no new restriction
     cap = found[-1]
     assert (cap.section, cap.terms, cap.same_item) == ("breaking_changes", ["pyparsing", "3.3.0"], True)
-    assert found[2].terms == ["rich", "14"]
+    assert found[3].terms == ["rich", "14"]
 
 
 def test_extras_for_maintainers_are_not_must_mention_but_extras_for_users_are():

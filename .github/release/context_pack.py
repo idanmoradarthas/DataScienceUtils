@@ -767,9 +767,17 @@ def _count(number: int, noun: str) -> str:
 
 
 def _lower_bound(spec: str) -> tuple[int, ...] | None:
-    """Return the ``>=`` bound of a requirement such as ``>=3.0.0`` as a tuple of numbers."""
+    """Return the ``>=`` bound of a requirement such as ``>=3.0.0`` as a tuple of numbers.
+
+    Trailing zeros are left out (``2.0`` and ``2.0.0`` are one version), so that only a real increase compares higher.
+    """
     match = LOWER_BOUND.search(spec)
-    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+    if not match:
+        return None
+    numbers = [int(part) for part in match.group(1).split(".")]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
 
 
 def _minimum(spec: str) -> str | None:
