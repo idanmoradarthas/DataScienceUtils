@@ -101,10 +101,10 @@ def test_the_body_of_a_release_is_the_section_without_its_heading():
 
 
 def test_the_release_title_is_one_line_and_a_long_one_is_a_problem_not_a_stop():
-    """A title with line breaks becomes one line; an empty one is refused; a long one is reported."""
+    """A title with line breaks becomes one line; an empty one and a long one are reported, not refused."""
     assert rf.clean_title("  Error  Analysis,\nREC Curves ") == "Error Analysis, REC Curves"
-    with pytest.raises(rf.ReleaseFilesError, match="empty"):
-        rf.clean_title(" \n ")
+    assert rf.clean_title(" \n ") == ""
+    assert "title is empty" in rf.title_problem("")
     assert rf.clean_title("x" * 111) == "x" * 111
     assert rf.title_problem("x" * 110) == ""
     assert "111 characters long and the limit is 110" in rf.title_problem("x" * 111)
@@ -211,6 +211,25 @@ def test_a_title_over_the_limit_opens_a_draft_pull_request_instead_of_stopping(t
     assert "problems=1" in output.read_text(encoding="utf-8").splitlines()
     assert "characters long and the limit is 110" in body.read_text(encoding="utf-8")
     assert (tmp_path / "n" / "1.10.0.json").is_file()
+
+
+def test_a_title_that_is_empty_after_the_cleanup_opens_a_draft_pull_request_with_a_placeholder(tmp_path: Path):
+    """Twelve spaces pass the schema and are empty after the cleanup: the pull request still opens, as a draft."""
+    _draft(tmp_path / "out", title=" " * 12)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(OLD, encoding="utf-8")
+    output, body = tmp_path / "out.txt", tmp_path / "body.md"
+    args = ["apply", "--notes-dir", str(tmp_path / "out"), "--changelog", str(changelog)]
+    assert (
+        rf.main(
+            [*args, "--records-dir", str(tmp_path / "n"), "--pr-body-file", str(body), "--github-output", str(output)]
+        )
+        == 0
+    )
+    assert "problems=1" in output.read_text(encoding="utf-8").splitlines()
+    assert "the release title is empty" in body.read_text(encoding="utf-8")
+    record = json.loads((tmp_path / "n" / "1.10.0.json").read_text(encoding="utf-8"))
+    assert record["title"] == "Release 1.10.0"
 
 
 @pytest.mark.parametrize(

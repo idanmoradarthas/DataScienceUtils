@@ -755,6 +755,9 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
         "dependency changed: rich >=13 -> >=13,<14",
         "dependency changed: attrs >=22,<24 -> >=22,<25",
         "dependency changed: pytest >=7,<9 -> >=7,<8",
+        "dependency changed: flask >=2,<=3 -> >=2,<3",
+        "dependency changed: jinja >=3,<3 -> >=3,<=3",
+        "dependency changed: click >=8,<9.0 -> >=8,<9",
         "dependency added: pyparsing <3.3.0",
         "dependency added: tqdm >=4",
         "extra [nlp] changed: tqdm >=1 -> >=4",
@@ -765,8 +768,9 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
         "New upper bound on a dependency: scipy <2",
         "New upper bound on a dependency: rich >=13,<14",  # keeps its minimum, gains a cap
         "New upper bound on a dependency: pytest >=7,<8",  # a cap that got stricter
+        "New upper bound on a dependency: flask >=2,<3",  # <=3 became <3: 3 itself is no longer allowed
         "New upper bound on a dependency: pyparsing <3.3.0",
-    ]  # attrs had a cap before and it only moved up: that is not a new restriction
+    ]  # attrs only moved its cap up, jinja's <3 became <=3 and click's <9.0 is <9: no new restriction
     cap = found[-1]
     assert (cap.section, cap.terms, cap.same_item) == ("breaking_changes", ["pyparsing", "3.3.0"], True)
     assert found[2].terms == ["rich", "14"]

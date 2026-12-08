@@ -81,15 +81,14 @@ def record_path(directory: Path, version: str) -> Path:
 
 
 def clean_title(title: str) -> str:
-    """Return the release title on one line, or raise when it is empty."""
-    one_line = " ".join(str(title).split())
-    if not one_line:
-        raise ReleaseFilesError("the release title is empty")
-    return one_line
+    """Return the release title on one line (an empty string when there is nothing left of it)."""
+    return " ".join(str(title).split())
 
 
 def title_problem(title: str) -> str:
-    """Return what is wrong with a long release title (the pull request is opened as a draft), or an empty string."""
+    """Return what is wrong with an empty or long release title (the pull request is opened as a draft), or ''."""
+    if not title:
+        return "the release title is empty: write one in the JSON file of the release before the next workflow reads it"
     if len(title) <= MAX_TITLE:
         return ""
     return (
@@ -174,6 +173,9 @@ def apply_notes(notes_dir: Path, changelog_path: Path, records_dir: Path) -> tup
     failed = [check["text"] for check in checks if not check.get("ok")]
     if problem := title_problem(title):
         failed.append(problem)
+        title = (
+            title or f"Release {version}"
+        )  # a placeholder that the maintainer replaces; the pull request stays a draft
     changelog = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else ""
     changelog_path.write_text(insert_section(changelog, section, version), encoding="utf-8")
     record = {

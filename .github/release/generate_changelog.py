@@ -171,7 +171,7 @@ def repair_notes(
     pack_text: str,
     *,
     draft_prompt_tokens: int,
-    seconds_left: float,
+    deadline: float,
     log: Any = log,
 ) -> tuple[dict[str, Any], list[Check], dict[str, Any]]:
     """Ask the model once to rewrite the parts of ``notes`` that failed a check; return notes, checks and a report.
@@ -193,6 +193,7 @@ def repair_notes(
     if not targets:
         return skip("there is nothing to repair" if not before else "no part of the notes can be rewritten for them")
     needed = client.usage.seconds  # a repair reads the prompt again at worst and writes less than the draft did
+    seconds_left = deadline - time.monotonic()
     if seconds_left < needed:
         return skip(f"{seconds_left:.0f} s are left of the time limit and the draft took {needed:.0f} s")
     follow_up = repair_message([problem for check in checks for problem in check.problems], targets)
@@ -209,9 +210,7 @@ def repair_notes(
     log(f"[repair] rewriting {', '.join(targets)} to fix {before} problem(s)")
     report["attempted"] = True
     try:
-        answer, result = client.chat_json_messages(
-            messages, repair_schema(targets), attempts=1, deadline=time.monotonic() + seconds_left
-        )
+        answer, result = client.chat_json_messages(messages, repair_schema(targets), attempts=1, deadline=deadline)
     except LLMError as error:
         return skip(f"the model gave no valid answer ({str(error)[:120]})")
     report.update(
@@ -300,11 +299,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     model_started = time.monotonic()
+    deadline = model_started + args.timeout  # one limit for the draft attempts and the repair together
     try:
         notes, draft = client.chat_json_messages(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             NOTES_SCHEMA,
-            deadline=model_started + args.timeout,
+            deadline=deadline,
         )
     except LLMError as error:
         log(f"error: {error}")
@@ -354,7 +354,6 @@ def main(argv: list[str] | None = None) -> int:
     save("draft")
     log(f"[generate] draft written: {problem_count(checks)} problem(s) found by the checks")
     if args.repair:
-        left = args.timeout - (time.monotonic() - model_started)
         notes, checks, repair = repair_notes(
             client,
             system,
@@ -364,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
             facts,
             pack_text,
             draft_prompt_tokens=draft.prompt_tokens or prompt_tokens,
-            seconds_left=left,
+            deadline=deadline,
         )
         peak = max(peak, repair.get("prompt_tokens", 0))
     report = save("final")

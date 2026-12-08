@@ -100,22 +100,36 @@ def lower_small_words(title: str) -> tuple[str, int]:
     return " ".join(words), changed
 
 
-def _same_change(item: dict[str, str], other: dict[str, str]) -> bool:
-    """Return True when two items with one title are the same change: the same words or a named thing in common.
+def _long_words(text: str) -> set[str]:
+    """Return the long words of a text, in lower case."""
+    return set(LONG_WORD.findall(text.lower()))
 
-    Two items with a title such as "Empty Input" that are about different functions are different changes and both
-    stay for the reader to judge.
+
+def _similar(first: set[str], second: set[str]) -> bool:
+    """Return True when two sets of long words share enough to describe one change."""
+    return len(first & second) / max(len(first | second), 1) >= SAME_CHANGE_OVERLAP
+
+
+def _same_change(item: dict[str, str], other: dict[str, str]) -> bool:
+    """Return True when two items with one title are the same change.
+
+    They are when the text is the same, or when they name the same thing and have enough long words in common (the
+    share that the check of repeated changes uses). Two items with a title such as "Empty Input" about different
+    functions, or two that name one function but say different things about it, are different changes and both stay
+    for the reader to judge.
     """
     if " ".join(item["text"].lower().split()) == " ".join(other["text"].lower().split()):
         return True
-    return bool(set(BACKTICKED.findall(item["text"])) & set(BACKTICKED.findall(other["text"])))
+    if not set(BACKTICKED.findall(item["text"])) & set(BACKTICKED.findall(other["text"])):
+        return False
+    return _similar(_long_words(item["text"]), _long_words(other["text"]))
 
 
 def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Remove what code can remove without a model; return the cleaned notes and a line for each kind of change.
 
     Pull request numbers are cut out of every text, bullets whose title is a left-out kind ("Documentation") are
-    dropped, an item that repeats an earlier one (the same title and the same text or the same named function) is
+    dropped, an item that repeats an earlier one (the same title and the same change, see ``_same_change``) is
     dropped, and the small words of a title ("And", "Of") are
     written in lower case. Nothing else is touched.
     """
@@ -430,15 +444,11 @@ def _repeated_changes(notes: dict[str, Any]) -> list[str]:
             if IDENTIFIER.match(token) and ("_" in token or token.endswith("()"))
         }
 
-    def words(item: dict[str, str]) -> set[str]:
-        return set(LONG_WORD.findall(_item_text(item).lower()))
-
     found: list[str] = []
     for changed in notes.get("changed") or []:
         for fixed in notes.get("fixed") or []:
             shared = names(changed) & names(fixed)
-            first, second = words(changed), words(fixed)
-            if shared and len(first & second) / max(len(first | second), 1) >= SAME_CHANGE_OVERLAP:
+            if shared and _similar(_long_words(_item_text(changed)), _long_words(_item_text(fixed))):
                 found += sorted(shared)
     return list(dict.fromkeys(found))
 

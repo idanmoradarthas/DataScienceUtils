@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -504,6 +505,24 @@ def test_items_with_one_title_are_dropped_only_when_they_are_the_same_change():
     assert actions == ["dropped 2 item(s) that repeat an earlier item"]
 
 
+def test_two_items_that_name_one_function_but_say_different_things_both_stay():
+    """A named function in common is not enough: the words have to be about the same change as well."""
+    notes = {
+        **GOOD_NOTES,
+        "added": [],
+        "changed": [_item("Input Validation", "`mean_abs` now rejects negative weights with a ValueError.")],
+        "fixed": [_item("Input Validation", "`mean_abs` no longer crashes on an empty list of values, it returns 0.")],
+    }
+    cleaned, actions = nc.postprocess(notes)
+    assert [len(cleaned["changed"]), len(cleaned["fixed"])] == [1, 1]
+    assert not any("repeat" in action for action in actions)
+    repeat = {
+        **notes,
+        "fixed": [_item("Input Validation", "`mean_abs` now rejects every negative weight with a ValueError.")],
+    }
+    assert len(nc.postprocess(repeat)[0]["fixed"]) == 0  # the same change in other words is still one change
+
+
 def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_repeat_of_it():
     """The rewritten part is cleaned alone; an untouched part stays as it was, even if the rewrite uses its title."""
     notes = {
@@ -514,9 +533,7 @@ def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_rep
     answer = {
         "added": [
             _item("Zebra Curve", "Added `plot_zebra_curve` and plots it (#9)."),
-            _item(
-                "Mean Value", "Added the handling of empty input to `mean_abs`."
-            ),  # the same change as the fixed item
+            _item("Mean Value", "Added the mean absolute value that `mean_abs` now returns."),  # the same change
             _item("Mean Value", "Added the new `axis_color` option of `plot_zebra_curve`."),  # another change
         ]
     }
@@ -913,7 +930,7 @@ def test_the_repair_is_skipped_without_time_or_room_and_keeps_the_draft(
             FACTS,
             PACK,
             draft_prompt_tokens=prompt_tokens,
-            seconds_left=seconds_left,
+            deadline=time.monotonic() + seconds_left,
             log=lambda message: None,
         )
         assert server.requests == []
@@ -936,7 +953,7 @@ def test_the_repair_keeps_the_draft_when_the_model_gives_no_valid_answer():
             FACTS,
             PACK,
             draft_prompt_tokens=1000,
-            seconds_left=5000.0,
+            deadline=time.monotonic() + 5000.0,
             log=lambda message: None,
         )
     assert (notes, kept) == (INVENTED, checks)
@@ -967,7 +984,7 @@ def test_the_repair_gets_the_time_that_is_left_as_its_timeout():
             FACTS,
             PACK + " mean_abs",
             draft_prompt_tokens=1000,
-            seconds_left=1234.5,
+            deadline=time.monotonic() + 1234.5,
             log=lambda message: None,
         )
     assert len(seen) == 1
@@ -976,6 +993,54 @@ def test_the_repair_gets_the_time_that_is_left_as_its_timeout():
     assert client.timeout == default
     assert report["accepted"] is True
     assert notes["added"] == REPAIRED["added"]
+
+
+def test_the_repair_works_within_the_deadline_of_the_draft_and_does_not_start_a_new_one():
+    """The repair is given the one deadline of the run and hands it on as it is, not as a new one that starts now."""
+    deadline = time.monotonic() + 1000.0
+    seen: list[float | None] = []
+    with fo.FakeOllama(fo.ScriptedModel(notes=INVENTED, repair=REPAIRED)) as server:
+        client = _client_with_draft_time(server.host)
+        real = client.chat_json_messages
+
+        def spy(messages, schema, **kwargs):
+            seen.append(kwargs.get("deadline"))
+            return real(messages, schema, **kwargs)
+
+        client.chat_json_messages = spy
+        gc.repair_notes(
+            client,
+            prompts.NOTES_SYSTEM,
+            "user",
+            INVENTED,
+            _failed_checks(),
+            FACTS,
+            PACK + " mean_abs",
+            draft_prompt_tokens=1000,
+            deadline=deadline,
+            log=lambda message: None,
+        )
+    assert seen == [deadline]
+
+
+def test_a_repair_whose_deadline_has_passed_is_skipped():
+    """The time left is the deadline minus now: with none left the draft is kept and no request is sent."""
+    checks = _failed_checks()
+    with fo.FakeOllama(fo.ScriptedModel(notes=INVENTED, repair=REPAIRED)) as server:
+        notes, kept, report = gc.repair_notes(
+            _client_with_draft_time(server.host),
+            prompts.NOTES_SYSTEM,
+            "user",
+            INVENTED,
+            checks,
+            FACTS,
+            PACK,
+            draft_prompt_tokens=1000,
+            deadline=time.monotonic() - 5.0,
+            log=lambda message: None,
+        )
+        assert server.requests == []
+    assert (notes, kept, report["attempted"]) == (INVENTED, checks, False)
 
 
 def test_a_repair_of_the_title_and_a_section_gets_both_scripted_replacements():
@@ -994,7 +1059,7 @@ def test_a_repair_of_the_title_and_a_section_gets_both_scripted_replacements():
             FACTS,
             PACK + " mean_abs",
             draft_prompt_tokens=1000,
-            seconds_left=5000.0,
+            deadline=time.monotonic() + 5000.0,
             log=lambda message: None,
         )
     assert report["parts"] == ["release_title", "added"]
@@ -1027,7 +1092,7 @@ def test_a_repair_that_breaks_a_passing_check_is_not_used_even_when_it_has_fewer
             facts,
             pack,
             draft_prompt_tokens=1000,
-            seconds_left=5000.0,
+            deadline=time.monotonic() + 5000.0,
             log=lambda message: None,
         )
     assert report["problems_after"] == 1  # fewer than before: the count alone would have accepted it

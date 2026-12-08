@@ -809,10 +809,18 @@ def _python_requirement(packaging: list[str]) -> list[Requirement]:
     return [Requirement("breaking_changes", "Python support: " + "; ".join(parts), terms, same_item=False)]
 
 
-def _cap(spec: str) -> tuple[int, ...] | None:
-    """Return the upper bound of a requirement such as ``<3.3.0`` as a tuple of numbers."""
+def _cap(spec: str) -> tuple[tuple[int, ...], int] | None:
+    """Return the upper bound of a requirement such as ``<3.3.0`` as (the numbers, 1 for ``<=`` and 0 for ``<``).
+
+    ``<2`` is stricter than ``<=2`` (it excludes 2 itself) and so it sorts before it; ``<2.0`` is ``<2``.
+    """
     match = UPPER_BOUND.search(spec)
-    return tuple(int(part) for part in re.findall(r"\d+", match.group(0))) if match else None
+    if not match:
+        return None
+    numbers = [int(part) for part in re.findall(r"\d+", match.group(0))]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers), int(match.group(0).startswith("<="))
 
 
 def _cap_is_news(old: str, new: str) -> bool:

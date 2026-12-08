@@ -188,6 +188,47 @@ def test_the_think_flag_is_dropped_when_the_server_rejects_it():
         assert ["think" in payload for payload in server.requests] == [True, False]
 
 
+def test_the_request_without_think_gets_only_the_time_that_is_left(monkeypatch: pytest.MonkeyPatch):
+    """The first request can use almost all of the time; the repeated one has what remains, or does not start."""
+    seen: list[float | None] = []
+
+    def responder(payload, server):
+        if "think" in payload:
+            raise fo.HttpFailure(400, '"fake:1b" does not support thinking (think)')
+        return fo.reply("ok")
+
+    with _plain_server(responder) as server:
+        client = lc.OllamaClient("fake:1b", host=server.host, think=True)
+        real = client._request  # noqa: SLF001
+
+        def spy(path, payload=None, *, timeout=None):
+            seen.append(timeout)
+            return real(path, payload, timeout=timeout)
+
+        client._request = spy  # noqa: SLF001
+        times = [100.0, 149.0]  # the deadline is 150: the first request used 49 s, one second is left for the retry
+        monkeypatch.setattr(
+            lc, "time", types.SimpleNamespace(monotonic=lambda: times.pop(0) if len(times) > 1 else times[0])
+        )
+        assert client.chat([{"role": "user", "content": "q"}], timeout=50, deadline=150.0).content == "ok"
+    assert seen == [50, pytest.approx(1.0)]
+
+
+def test_the_request_without_think_does_not_start_after_the_deadline(monkeypatch: pytest.MonkeyPatch):
+    """With no time left the error of the first request ends the call and no second request is sent."""
+
+    def responder(payload, server):
+        raise fo.HttpFailure(400, '"fake:1b" does not support thinking (think)')
+
+    with _plain_server(responder) as server:
+        client = lc.OllamaClient("fake:1b", host=server.host, think=True)
+        monkeypatch.setattr(lc, "time", types.SimpleNamespace(monotonic=lambda: 151.0))
+        with pytest.raises(lc.LLMError, match="time limit is reached before the request without 'think'"):
+            client.chat([{"role": "user", "content": "q"}], deadline=150.0)
+        assert len(server.requests) == 1
+        assert client.think is True  # nothing was changed: the flag is only dropped for a request that is sent
+
+
 def test_chat_json_retries_once_with_the_problems_and_counts_it():
     """An invalid answer is sent back with the list of problems; the second answer is accepted."""
     answers = iter([fo.reply("not json"), fo.reply('{"n": 3}')])
