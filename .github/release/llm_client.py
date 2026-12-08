@@ -253,15 +253,15 @@ class OllamaClient:
         if not names & {self.model, f"{self.model}:latest"}:
             raise LLMError(f"Model '{self.model}' is not available on the server (found: {sorted(names) or 'none'}).")
 
-    def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _post_chat(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         """POST one chat request; if the server rejects the ``think`` flag, repeat the request without it."""
         try:
-            return self._request("/api/chat", payload)
+            return self._request("/api/chat", payload, timeout=timeout)
         except LLMError as error:
             if error.status == 400 and "think" in error.body.lower() and "think" in payload:
                 del payload["think"]
                 self.think = None
-                return self._request("/api/chat", payload)
+                return self._request("/api/chat", payload, timeout=timeout)
             raise
 
     def chat(
@@ -270,10 +270,12 @@ class OllamaClient:
         *,
         schema: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> ChatResult:
         """Send ``messages`` once. ``schema`` constrains the answer to JSON.
 
-        ``options`` override the client defaults for this call only (for example ``num_ctx`` in the probe).
+        ``options`` override the client defaults for this call only (for example ``num_ctx`` in the probe) and
+        ``timeout`` (seconds) replaces the timeout of the client for this call only.
         """
         payload: dict[str, Any] = {
             "model": self.model,
@@ -287,7 +289,7 @@ class OllamaClient:
         if self.think is not None:
             payload["think"] = self.think
         started = time.monotonic()
-        response = self._post_chat(payload)
+        response = self._post_chat(payload, timeout)
         message = response.get("message")
         if message is None:  # an answer without a message is an empty one
             message = {}
@@ -319,12 +321,18 @@ class OllamaClient:
         return self.chat_json_messages(messages, schema, attempts=attempts)[0]
 
     def chat_json_messages(
-        self, messages: list[dict[str, Any]], schema: dict[str, Any], *, attempts: int = 2
+        self,
+        messages: list[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        attempts: int = 2,
+        deadline: float | None = None,
     ) -> tuple[Any, ChatResult]:
         """Continue a conversation with a schema-constrained answer; return the parsed JSON and the last result.
 
         After an invalid answer the conversation continues with the list of problems, up to ``attempts`` calls in
-        total. Raises :class:`LLMError` when no attempt produced a valid answer.
+        total. With a ``deadline`` (a ``time.monotonic()`` value) every request may take only what is left until
+        then, and no attempt starts after it. Raises :class:`LLMError` when no attempt produced a valid answer.
         """
         history = list(messages)
         problems: list[str] = []
@@ -332,7 +340,14 @@ class OllamaClient:
         made = 0
         original_tokens = 0  # size of ``messages``: every corrective request is rebuilt from them, not from ``history``
         for attempt in range(attempts):
-            result = self.chat(history, schema=schema)
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                if not made:
+                    self.usage.failures += 1
+                    raise LLMError(f"Model '{self.model}': the time limit is reached before the first request")
+                no_room = "; no time left for another attempt"
+                break
+            result = self.chat(history, schema=schema, timeout=left)
             made += 1
             self.usage.retries += 1 if attempt else 0
             if not attempt:

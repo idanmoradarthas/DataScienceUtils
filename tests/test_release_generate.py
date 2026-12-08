@@ -337,7 +337,7 @@ def test_must_mention_facts_have_to_be_in_the_section_they_name():
         "breaking_changes": [
             complete["breaking_changes"][0],
             _item("Pandas", "The minimum version of pandas is raised."),
-            _item("Version 3", "It is 3.0.0."),
+            _item("Version 3", "It is version 3.0.0 now."),
         ],
     }
     (failed,) = [check for check in nc.verify_notes(split_over_two_items, facts, pack) if not check.ok]
@@ -418,7 +418,9 @@ def test_a_change_described_in_changed_and_in_fixed_is_found_by_its_function_and
     }
     (failed,) = [check for check in nc.verify_notes(twice, FACTS, PACK + " mean_abs") if not check.ok]
     assert failed.problems == [
-        "`mean_abs` is described in changed and again in fixed: describe the change once, in fixed"
+        "`mean_abs` is described in changed and again in fixed: if both items describe the same change, keep it "
+        "once, in the section the rules give it (fixed, or changed for a new check that raises an error); if they "
+        "are different changes, keep both and make each text say what it is about"
     ]
     assert failed.sections == ["changed", "fixed"]
     different = {
@@ -464,7 +466,7 @@ def test_postprocess_removes_numbers_left_out_kinds_and_repeats_and_nothing_else
         "breaking_changes": [],
         "added": [
             _item("Zebra Curve", "Added `plot_zebra_curve` (#7), see pull request #8 and PR #9. Kept: `a[#1x]`."),
-            _item("Zebra Curve", "A second item with the same title."),
+            _item("Zebra Curve", "Added `plot_zebra_curve` again, in other words."),
             _item("Documentation", "Docs were updated."),
         ],
         "changed": [_item("Plots", "Fixed in (PR #5, #6) and nothing else.")],
@@ -477,10 +479,91 @@ def test_postprocess_removes_numbers_left_out_kinds_and_repeats_and_nothing_else
     assert actions == [
         "removed 5 pull request reference(s)",
         "dropped 1 bullet(s) of a left-out kind",
-        "dropped 1 item(s) with a title that was already used",
+        "dropped 1 item(s) that repeat an earlier item",
     ]
     assert notes["added"][0]["text"].count("#") == 4  # the input is not modified
     assert nc.postprocess(cleaned) == (cleaned, [])
+
+
+def test_items_with_one_title_are_dropped_only_when_they_are_the_same_change():
+    """The same title and the same text or the same named function is a repeat; another function is another change."""
+    notes = {
+        **GOOD_NOTES,
+        "added": [],
+        "changed": [_item("Empty Input", "`plot_zebra_curve` accepts an empty list of values now.")],
+        "fixed": [
+            _item("Empty Input", "`mean_abs` returns 0 for an empty list instead of raising an error."),
+            _item("Empty Input", "`plot_zebra_curve` no longer fails on an empty list, it plots nothing."),
+            _item("Same Text", "The same words, with no function in them at all."),
+            _item("Same Text", "The  same words, with no function in them at ALL."),
+        ],
+    }
+    cleaned, actions = nc.postprocess(notes)
+    assert [item["text"].split()[0] for item in cleaned["fixed"]] == ["`mean_abs`", "The"]
+    assert len(cleaned["changed"]) == 1  # the item about plot_zebra_curve in changed is kept, its repeat is dropped
+    assert actions == ["dropped 2 item(s) that repeat an earlier item"]
+
+
+def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_repeat_of_it():
+    """The rewritten part is cleaned alone; an untouched part stays as it was, even if the rewrite uses its title."""
+    notes = {
+        **GOOD_NOTES,
+        "added": [_item("Old Added", "Added `plot_zebra_curve`, the zebra curve of the values.")],
+        "fixed": [_item("Mean Value", "`mean_abs` now returns the mean absolute value.")],
+    }
+    answer = {
+        "added": [
+            _item("Zebra Curve", "Added `plot_zebra_curve` and plots it (#9)."),
+            _item(
+                "Mean Value", "Added the handling of empty input to `mean_abs`."
+            ),  # the same change as the fixed item
+            _item("Mean Value", "Added the new `axis_color` option of `plot_zebra_curve`."),  # another change
+        ]
+    }
+    merged, dropped = nc.merge_repair(notes, answer, ["added"])
+    assert merged["fixed"] == notes["fixed"]  # untouched, word for word
+    assert [item["text"][:12] for item in merged["added"]] == ["Added `plot_", "Added the ne"]
+    assert "(#9)" not in merged["added"][0]["text"]  # the rewritten part is cleaned
+    assert dropped == ["Mean Value"]
+    assert merged["changed"] == notes["changed"]
+    assert notes["added"][0]["title"] == "Old Added"  # the input is not modified
+
+
+def test_an_item_that_the_cleanup_left_without_text_is_a_problem_for_its_section():
+    """A body that was only pull request numbers is empty after the cleanup; the schema minimum is checked again."""
+    notes = {**GOOD_NOTES, "changed": [_item("Zebra Tags", "(#1, #2, #3, #4, #5)")]}
+    cleaned, _ = nc.postprocess(notes)
+    assert cleaned["changed"][0]["text"] == ""
+    (failed,) = [check for check in nc.verify_notes(cleaned, FACTS, PACK + " mean_abs") if not check.ok]
+    assert failed.sections == ["changed"]
+    assert failed.problems == ["too short: text of 'Zebra Tags' (0 characters, at least 20)"]
+    assert failed.text.startswith("too short: text of 'Zebra Tags'")
+    short_title = {**GOOD_NOTES, "release_title": "Zebra"}
+    failed = [check for check in nc.verify_notes(short_title, FACTS, PACK + " mean_abs") if not check.ok]
+    assert [check.sections for check in failed if check.text.startswith("too short")] == [["release_title"]]
+
+
+def test_the_ci_facts_are_met_only_by_one_item_that_names_every_job():
+    """Status words next to the tool names, with the Windows job in a second item, do not meet the CI fact."""
+    terms = ["Static validation", "Dedup", "blocking", "advisory", "Windows"]
+    ci = {"section": "changed", "text": "CI item, all in ONE item", "terms": terms, "same_item": True}
+    facts = {**FACTS, "must_mention": [ci]}
+    generic = {
+        **GOOD_NOTES,
+        "changed": [
+            _item("CI Checks", "CI has blocking and advisory checks."),
+            _item("Windows Job", "A Windows installer job was added."),
+        ],
+    }
+    (failed,) = [check for check in nc.verify_notes(generic, facts, PACK + " mean_abs") if not check.ok]
+    assert failed.sections == ["changed"]
+    named = {
+        **GOOD_NOTES,
+        "changed": [
+            _item("CI Checks", "Static validation is blocking, Dedup is advisory and a Windows job was added."),
+        ],
+    }
+    assert _failed(nc.verify_notes(named, facts, PACK + " mean_abs")) == []
 
 
 # ---------------------------------------------------------------- generator
@@ -863,9 +946,18 @@ def test_the_repair_keeps_the_draft_when_the_model_gives_no_valid_answer():
 
 
 def test_the_repair_gets_the_time_that_is_left_as_its_timeout():
-    """The request may wait at most for what remains of the allowance of the run."""
+    """The request may wait at most for what remains of the allowance of the run; the client keeps its own timeout."""
     with fo.FakeOllama(fo.ScriptedModel(notes=INVENTED, repair=REPAIRED)) as server:
         client = _client_with_draft_time(server.host)
+        default = client.timeout
+        seen: list[float | None] = []
+        real = client._request  # noqa: SLF001
+
+        def spy(path, payload=None, *, timeout=None):
+            seen.append(timeout)
+            return real(path, payload, timeout=timeout)
+
+        client._request = spy  # noqa: SLF001
         notes, _, report = gc.repair_notes(
             client,
             prompts.NOTES_SYSTEM,
@@ -878,6 +970,67 @@ def test_the_repair_gets_the_time_that_is_left_as_its_timeout():
             seconds_left=1234.5,
             log=lambda message: None,
         )
-    assert client.timeout == 1234.5
+    assert len(seen) == 1
+    assert seen[0] is not None
+    assert 1200 < seen[0] <= 1234.5
+    assert client.timeout == default
     assert report["accepted"] is True
     assert notes["added"] == REPAIRED["added"]
+
+
+def test_a_repair_of_the_title_and_a_section_gets_both_scripted_replacements():
+    """The fake tells a repair request from the draft request by its phase, whatever the parts are that it asks for."""
+    repair = {"release_title": "Zebra Curves and Quicker Statistics", "added": REPAIRED["added"]}
+    checks = [
+        nc.Check(False, "two parts", ["a problem with the title", "a problem with added"], ["release_title", "added"])
+    ]
+    with fo.FakeOllama(fo.ScriptedModel(notes=GOOD_NOTES, repair=repair)) as server:
+        notes, _, report = gc.repair_notes(
+            _client_with_draft_time(server.host),
+            prompts.NOTES_SYSTEM,
+            "user",
+            GOOD_NOTES,
+            checks,
+            FACTS,
+            PACK + " mean_abs",
+            draft_prompt_tokens=1000,
+            seconds_left=5000.0,
+            log=lambda message: None,
+        )
+    assert report["parts"] == ["release_title", "added"]
+    assert report["accepted"] is True
+    assert notes["release_title"] == repair["release_title"]
+    assert notes["added"] == repair["added"]
+    assert notes["fixed"] == GOOD_NOTES["fixed"]
+
+
+def test_a_repair_that_breaks_a_passing_check_is_not_used_even_when_it_has_fewer_problems():
+    """Two missing facts are fixed, but the rewrite names a function that does not exist: the draft is kept."""
+    facts = {
+        **FACTS,
+        "must_mention": [
+            {"section": "changed", "text": "alpha fact", "terms": ["alpha"], "same_item": False},
+            {"section": "changed", "text": "beta fact", "terms": ["beta"], "same_item": False},
+        ],
+    }
+    pack = PACK + " mean_abs"
+    checks = nc.verify_notes(GOOD_NOTES, facts, pack)
+    assert nc.problem_count(checks) == 2
+    repair = {"changed": [_item("Alpha Beta", "The `plot_unicorn` helper handles alpha and beta now.")]}
+    with fo.FakeOllama(fo.ScriptedModel(notes=GOOD_NOTES, repair=repair)) as server:
+        notes, kept, report = gc.repair_notes(
+            _client_with_draft_time(server.host),
+            prompts.NOTES_SYSTEM,
+            "user",
+            GOOD_NOTES,
+            checks,
+            facts,
+            pack,
+            draft_prompt_tokens=1000,
+            seconds_left=5000.0,
+            log=lambda message: None,
+        )
+    assert report["problems_after"] == 1  # fewer than before: the count alone would have accepted it
+    assert report["accepted"] is False
+    assert report["reason"].startswith("the rewrite breaks a check that passed in the draft")
+    assert (notes, kept) == (GOOD_NOTES, checks)

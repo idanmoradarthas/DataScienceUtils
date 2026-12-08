@@ -420,6 +420,11 @@ def test_clean_body_drops_noise_and_caps_length():
         ("def f(a, b): ...", "def f(a): ...", {"removed": ["b"]}),
         ("def f(a, *, b=1): ...", "def f(a, *, b=1, c=None): ...", {"added": ["c = None"]}),
         ("def f(a, c=None): ...", "def f(a, b=0, c=None): ...", {"positional_shift": ["b inserted before c"]}),
+        (
+            "def f(a, c=None, /): ...",
+            "def f(a, b=0, c=None, /): ...",
+            {"positional_shift": ["b inserted before c (positional-only)"]},
+        ),
         ("def f(a, b=1): ...", "def f(a, *, b=1): ...", {"kind_changed": ["b: positional-or-keyword -> keyword-only"]}),
         ("def f(a, b): ...", "def f(a, /, b): ...", {"kind_changed": ["a: positional-or-keyword -> positional-only"]}),
         ("def f(*, a): ...", "def f(a): ...", {"kind_changed": ["a: keyword-only -> positional-or-keyword"]}),
@@ -465,7 +470,8 @@ def test_every_new_parameter_of_an_existing_function_is_a_must_mention_in_backti
     analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
     (requirement,) = [item for item in analysis.requirements if "new parameters" in item.text]
     assert requirement.section is None
-    assert requirement.terms == ["`order`", "`chance_level_kw`"]
+    assert requirement.terms == ["f", "`order`", "`chance_level_kw`"]  # the function and its names, in one item
+    assert requirement.same_item is True
     assert requirement.text.startswith("f: new parameters order, chance_level_kw.")
     assert "g:" not in requirement.text
 
@@ -701,7 +707,8 @@ def test_the_must_mention_facts_come_from_the_code_and_are_the_first_section(ana
     assert "the new parameter sparse was inserted before tokenizer" in lines["tags: the"]
     assert "pass tokenizer by keyword" in lines["tags: the"]
     assert "Tier 2" not in section  # the fixture has no Tier 2 jobs
-    assert "Static validation (blocking); Dedup (advisory)" in lines["CI jobs"]
+    assert "CI jobs and their status: Static validation (blocking); Dedup (advisory)" in lines["CI item,"]
+    assert lines["CI item,"].startswith("CI item, all in ONE item: ")
     sections = [item.section for item in analysis.requirements]
     order = ["breaking_changes", "added", "changed", "fixed", None]
     assert sections == sorted(sections, key=order.index)  # a fact without a section comes last
@@ -718,8 +725,15 @@ def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
     shift = next(item for item in analysis.requirements if "was inserted before" in item.text)
     assert (shift.section, shift.terms, shift.same_item) == ("changed", ["tokenizer", "keyword"], True)
     parameters = {item.text.split(":")[0]: item for item in analysis.requirements if ": new parameters " in item.text}
-    assert (parameters["tags"].section, parameters["tags"].terms) == (None, ["`sparse`"])
-    assert by_start["CI jobs and their status"].terms == ["blocking", "advisory"]
+    assert (parameters["tags"].section, parameters["tags"].terms) == (None, ["tags", "`sparse`"])
+    assert parameters["tags"].same_item is True  # the function and the parameter in one item
+    ci = by_start["CI item, all in ONE item"]
+    assert (ci.section, ci.terms, ci.same_item) == (
+        "changed",
+        ["Static validation", "Dedup", "blocking", "advisory", "3.12"],  # the jobs, and the matrix of the fixture
+        True,
+    )
+    assert "now covers Python 3.12" in ci.text
     assert by_start["New install extra lib[nlp] (installs sentence-transformers>=3.0.0)"].terms == ["lib[nlp]"]
     assert by_start["1 new Agent Skills"].terms == ["one", "install.sh"]
 
@@ -733,11 +747,14 @@ def test_a_possible_rename_is_information_only(analysis: cp.Analysis):
 
 
 def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency():
-    """A lowered or unbounded requirement and a new dependency without a cap are not breaking for the reader."""
+    """A lowered requirement and a new dependency without a cap are not breaking; a cap that was just added is."""
     lines = [
         "dependency changed: pandas >=2.1.4 -> >=3.0.0",
         "dependency changed: numpy >=2.0 -> >=1.26",
         "dependency changed: scipy >=1.10 -> <2",
+        "dependency changed: rich >=13 -> >=13,<14",
+        "dependency changed: attrs >=22,<24 -> >=22,<25",
+        "dependency changed: pytest >=7,<9 -> >=7,<8",
         "dependency added: pyparsing <3.3.0",
         "dependency added: tqdm >=4",
         "extra [nlp] changed: tqdm >=1 -> >=4",
@@ -745,10 +762,14 @@ def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency
     found = cp._dependency_requirements(lines)  # noqa: SLF001
     assert [item.text.split(" (")[0] for item in found] == [
         "Raised minimum: pandas >=2.1.4 -> >=3.0.0",
+        "New upper bound on a dependency: scipy <2",
+        "New upper bound on a dependency: rich >=13,<14",  # keeps its minimum, gains a cap
+        "New upper bound on a dependency: pytest >=7,<8",  # a cap that got stricter
         "New upper bound on a dependency: pyparsing <3.3.0",
-    ]
-    cap = found[1]
+    ]  # attrs had a cap before and it only moved up: that is not a new restriction
+    cap = found[-1]
     assert (cap.section, cap.terms, cap.same_item) == ("breaking_changes", ["pyparsing", "3.3.0"], True)
+    assert found[2].terms == ["rich", "14"]
 
 
 def test_extras_for_maintainers_are_not_must_mention_but_extras_for_users_are():
@@ -795,7 +816,8 @@ def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape(tmp_p
     ]
     (found,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
     assert "Static validation (blocking); Dedup (advisory); Lint (non-blocking)" in found.text
-    assert found.terms == ["blocking", "advisory"]
+    assert found.terms == ["Static validation", "Dedup", "Lint", "blocking", "advisory"]  # every job by its name
+    assert found.same_item is True
     docs_only = ["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]
     assert cp._ci_requirement(tmp_path, "HEAD", docs_only) == []  # noqa: SLF001
 
@@ -815,25 +837,26 @@ def test_the_tools_behind_the_skills_checks_are_read_from_the_repository_files(t
         "Start",
         {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS},
     )
-    jobs, tools = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
-    assert jobs.terms == ["advisory"]
-    assert (tools.section, tools.same_item) == ("changed", True)
-    assert tools.terms == ["SkillEvaluator", "granite", "phi"]
-    assert "the checks run with NVIDIA SkillEvaluator" in tools.text
-    assert "IBM granite4.1:3b (first judge) and Microsoft phi4-mini:3.8b (second judge)" in tools.text
-    assert "same item as the CI jobs" in tools.text
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert (ci.section, ci.same_item) == ("changed", True)
+    assert ci.terms == ["Dedup", "advisory", "SkillEvaluator", "granite", "phi"]
+    assert "Skills validation tools: the checks run with NVIDIA SkillEvaluator" in ci.text
+    assert "IBM granite4.1:3b (first judge) and Microsoft phi4-mini:3.8b (second judge)" in ci.text
+    assert ci.text.endswith("Name each job and say whether it is blocking or advisory")
 
 
 def test_a_model_of_an_unknown_family_is_named_by_its_tag_and_nothing_else_is_invented(tmp_path: Path):
     """Without a vendor in the table the tag stands alone, and without the files there is no tools line."""
     _git(tmp_path, "init", "-q", "-b", "main")
     _commit(tmp_path, "Start", {".github/tier2/pins.env": 'OLLAMA_LLM_MODEL="mymodel2:7b"\n'})
-    (_, tools) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
-    assert tools.terms == ["mymodel"]
-    assert "judged by the Ollama-served models mymodel2:7b (first judge)" in tools.text
-    assert "SkillEvaluator" not in tools.text
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory", "mymodel"]
+    assert "judged by the Ollama-served models mymodel2:7b (first judge)" in ci.text
+    assert "SkillEvaluator" not in ci.text
     _commit(tmp_path, "Remove", {".github/tier2/pins.env": None})
-    assert len(cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)) == 1  # noqa: SLF001
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory"]
+    assert "Skills validation tools" not in ci.text
 
 
 BUILD_LINES = [
@@ -847,37 +870,62 @@ BUILD_LINES = [
 
 def test_the_test_matrix_and_operating_system_jobs_of_a_workflow_are_must_mentions(tmp_path: Path):
     """New Python versions and a new Windows job are named, the versions that stay and the docs job are not."""
-    jobs, build = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
-    assert jobs.terms == ["advisory"]
-    assert (build.section, build.same_item) == ("changed", False)
-    assert build.terms == ["Windows", "3.13", "3.14"]  # in the order of the lines
-    assert "the test matrix of Build now covers Python 3.13, 3.14" in build.text
-    assert "Build has a new Windows job (skills-installer-windows)" in build.text
-    assert "Docs" not in build.text
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
+    assert (ci.section, ci.same_item) == ("changed", True)
+    assert ci.terms == ["Dedup", "advisory", "Windows", "3.13", "3.14"]  # the Build terms in the order of the lines
+    assert "the test matrix of Build now covers Python 3.13, 3.14" in ci.text
+    assert "Build has a new Windows job (skills-installer-windows)" in ci.text
+    assert "Docs" not in ci.text
 
 
-def test_the_jobs_the_tools_and_the_build_change_are_three_separate_facts_in_that_order(tmp_path: Path):
+def test_the_jobs_the_tools_and_the_build_change_are_one_fact_checked_in_one_item(tmp_path: Path):
     """The CI item has to carry all three: job status, the tools behind the checks and the Build workflow change."""
     _git(tmp_path, "init", "-q", "-b", "main")
     _commit(tmp_path, "Start", {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS})
-    jobs, tools, build = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
-    assert (jobs.terms, tools.terms, build.terms) == (
-        ["advisory"],
-        ["SkillEvaluator", "granite", "phi"],
-        ["Windows", "3.13", "3.14"],
-    )
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory", "SkillEvaluator", "granite", "phi", "Windows", "3.13", "3.14"]
+    assert ci.same_item is True
+    order = [ci.text.index(part) for part in ("CI jobs and their status", "Skills validation tools", "CI test matrix")]
+    assert order == sorted(order)
 
 
-def test_there_is_no_build_line_when_the_matrix_and_the_jobs_did_not_change(tmp_path: Path):
-    """An unchanged matrix and a job without an operating-system name add no line next to the blocking one."""
+def test_a_build_change_is_a_must_mention_even_when_no_job_is_blocking_or_advisory(tmp_path: Path):
+    """New Python versions are reported without any labelled job; the tools of the skills checks stay out then."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS})
+    lines = [BUILD_LINES[1], BUILD_LINES[3]]
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    assert ci.terms == ["Windows", "3.13", "3.14"]
+    assert ci.text.endswith("Say so in the CI item")
+    assert "SkillEvaluator" not in ci.text
+
+
+def test_there_is_no_build_fact_when_the_matrix_and_the_jobs_did_not_change(tmp_path: Path):
+    """An unchanged matrix and a job without an operating-system name add nothing next to the labelled jobs."""
     lines = [
         BUILD_LINES[0],
         BUILD_LINES[2],
         'matrix in Build: python-version: [ "3.12" ] -> python-version: [ "3.12" ]',
     ]
-    (jobs,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
-    assert jobs.terms == ["advisory"]
-    assert cp._build_requirement(lines) == []  # noqa: SLF001
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory"]
+    assert cp._build_fact(lines) is None  # noqa: SLF001
+
+
+def test_a_parameter_inserted_before_a_positional_only_one_does_not_advise_a_keyword(tmp_path: Path):
+    """A positional-only parameter cannot be passed by keyword, so the advice is to check the arguments."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "Initial", {"pkg/__init__.py": "", "pkg/m.py": "def f(a, c=None, /):\n    return a\n"})
+    _git(repo, "tag", "1.0.0")
+    _commit(repo, "Insert b (#2)", {"pkg/m.py": "def f(a, b=0, c=None, /):\n    return a\n"})
+    analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
+    (shift,) = [item for item in analysis.requirements if "was inserted before" in item.text]
+    assert "which can only be passed by position" in shift.text
+    assert "pass the arguments by position in the new order" in shift.text
+    assert shift.text.count("by keyword") == 1  # only in "it cannot be passed by keyword"
+    assert shift.terms == ["c", "position"]
 
 
 def _change(title: str, relevance: str = "user") -> cp.Change:

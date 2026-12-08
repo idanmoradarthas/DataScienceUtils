@@ -25,6 +25,7 @@ NOTES = {
     "changed": [],
     "fixed": [{"title": "Learning Curve Labels", "text": "Fixed `plot_metric_growth_per_labeled_instances`."}],
 }
+UNRELEASED = "99.0.0"  # a version that no real changelog has
 SECTION = nc.render_changelog(NOTES, "1.10.0", "2026-12-05")
 OLD = "# Change Log\nAll notable changes are here.\n\n## [1.9.0] - 2025-10-08\n\n### Added\n\n- **Old**: Old text.\n"
 
@@ -60,10 +61,15 @@ def test_what_was_inserted_is_read_back_word_for_word_and_the_old_section_too():
 
 
 def test_it_works_on_the_real_changelog_of_the_repository():
-    """The real file is the one that is changed in the pull request, so the contract is tested against it."""
+    """The real file is the one that is changed in the pull request, so the contract is tested against it.
+
+    The version is one the real file can never have: once the release pull request has added 1.10.0 to it, that
+    version is refused (a version cannot be added twice).
+    """
     real = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    result = rf.insert_section(real, SECTION, "1.10.0")
-    assert rf.extract_section(result, "1.10.0") == SECTION
+    section = nc.render_changelog(NOTES, UNRELEASED, "2026-12-05")
+    result = rf.insert_section(real, section, UNRELEASED)
+    assert rf.extract_section(result, UNRELEASED) == section
     assert result.endswith(real[real.index("## [") :])  # every old entry is still there, unchanged
     first_old = rf._versions(real)[0]  # noqa: SLF001
     assert rf.extract_section(result, first_old) == rf.extract_section(real, first_old)
@@ -94,13 +100,14 @@ def test_the_body_of_a_release_is_the_section_without_its_heading():
     assert body.endswith("`plot_metric_growth_per_labeled_instances`.\n")
 
 
-def test_the_release_title_is_one_line_and_not_too_long():
-    """A title with line breaks becomes one line; an empty or very long one is refused."""
+def test_the_release_title_is_one_line_and_a_long_one_is_a_problem_not_a_stop():
+    """A title with line breaks becomes one line; an empty one is refused; a long one is reported."""
     assert rf.clean_title("  Error  Analysis,\nREC Curves ") == "Error Analysis, REC Curves"
     with pytest.raises(rf.ReleaseFilesError, match="empty"):
         rf.clean_title(" \n ")
-    with pytest.raises(rf.ReleaseFilesError, match="limit is 110"):
-        rf.clean_title("x" * 111)
+    assert rf.clean_title("x" * 111) == "x" * 111
+    assert rf.title_problem("x" * 110) == ""
+    assert "111 characters long and the limit is 110" in rf.title_problem("x" * 111)
 
 
 def test_a_record_is_named_by_the_version_and_a_version_cannot_leave_the_directory(tmp_path: Path):
@@ -188,6 +195,45 @@ def test_a_title_cannot_add_an_output_line(tmp_path: Path):
     assert lines[3] == "branch=release-notes/v1.10.0"
 
 
+def test_a_title_over_the_limit_opens_a_draft_pull_request_instead_of_stopping(tmp_path: Path):
+    """The notes are still written; the length is one more failed check, so the workflow opens a draft."""
+    _draft(tmp_path / "out", title="Error Analysis " * 12)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(OLD, encoding="utf-8")
+    output, body = tmp_path / "out.txt", tmp_path / "body.md"
+    args = ["apply", "--notes-dir", str(tmp_path / "out"), "--changelog", str(changelog)]
+    assert (
+        rf.main(
+            [*args, "--records-dir", str(tmp_path / "n"), "--pr-body-file", str(body), "--github-output", str(output)]
+        )
+        == 0
+    )
+    assert "problems=1" in output.read_text(encoding="utf-8").splitlines()
+    assert "characters long and the limit is 110" in body.read_text(encoding="utf-8")
+    assert (tmp_path / "n" / "1.10.0.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "checks", [None, "fine", [{"ok": True}], ["fine"]], ids=["missing", "text", "no text", "no dict"]
+)
+def test_a_report_without_a_list_of_checks_is_refused_before_anything_is_written(tmp_path: Path, capsys, checks):
+    """A report that lost its checks must not pass for a draft that passed all of them."""
+    _draft(tmp_path / "out")
+    path = tmp_path / "out" / "run_report.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report.pop("checks")
+    if checks is not None:
+        report["checks"] = checks
+    path.write_text(json.dumps(report), encoding="utf-8")
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(OLD, encoding="utf-8")
+    args = ["apply", "--notes-dir", str(tmp_path / "out"), "--changelog", str(changelog)]
+    assert rf.main([*args, "--records-dir", str(tmp_path / "n")]) == 2
+    assert "no list of checks" in capsys.readouterr().err
+    assert changelog.read_text(encoding="utf-8") == OLD
+    assert not (tmp_path / "n").exists()
+
+
 @pytest.mark.parametrize(
     ("version", "message"),
     [("1.10.0rc17", "not a release version"), ("1.10", "not a release version")],
@@ -197,11 +243,14 @@ def test_apply_refuses_a_version_that_is_not_a_release(tmp_path: Path, capsys, v
     _draft(tmp_path / "out", version=version)
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(OLD, encoding="utf-8")
-    code = rf.main(["apply", "--notes-dir", str(tmp_path / "out"), "--changelog", str(changelog)])
+    records = tmp_path / "records"
+    code = rf.main(
+        ["apply", "--notes-dir", str(tmp_path / "out"), "--changelog", str(changelog)] + ["--records-dir", str(records)]
+    )
     assert code == 2
     assert message in capsys.readouterr().err
     assert changelog.read_text(encoding="utf-8") == OLD
-    assert not (tmp_path / "1.10.0.json").exists()
+    assert not records.exists()  # the directory the command writes to: no record was made
 
 
 def test_apply_stops_when_the_draft_step_left_no_files(tmp_path: Path, capsys):

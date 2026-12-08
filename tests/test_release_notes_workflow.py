@@ -85,22 +85,37 @@ def test_the_pull_request_job_runs_no_model_and_nothing_the_model_wrote():
     """It starts only after the draft job, only on the default branch, and only calls ``release_files.py`` and git."""
     job = _job("changelog-pr")
     assert "needs: draft" in job
-    assert "inputs.open_pull_request && github.ref_name == github.event.repository.default_branch" in job
+    assert (
+        "inputs.open_pull_request && github.ref_type == 'branch' "
+        "&& github.ref_name == github.event.repository.default_branch"
+    ) in job
+    # An expression compares text without regard to case, so the whole ref is compared again, in the shell, first.
+    first_step = job.split("steps:\n", 1)[1].split("- uses:")[0]
+    assert 'if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then' in first_step
+    assert "exit 1" in first_step
+    assert "github.ref_name" not in first_step
     for word in ("ollama", "generate_changelog", "pull_llm", "install_ollama", "setup-python", "pip install"):
         assert word not in job.lower(), word
     assert re.findall(r"python3? (\S+)", job) == [".github/release/release_files.py"]
     assert "GH_TOKEN: ${{ github.token }}" in job
-    assert "--force" not in job
+    # No forced push: the only allowed option is the lease that expects the branch to be absent (nothing to overwrite).
+    assert "--force" not in job.replace('--force-with-lease="refs/heads/$BRANCH:"', "")
     assert not re.search(r"git push\b.*(?: -f\b|\+)", job)
+    assert 'git push --force-with-lease="refs/heads/$BRANCH:" origin "$BRANCH"' in job
     assert "ref: ${{ github.sha }}" in job  # the commit that was drafted, not the tip of the branch
 
 
 def test_the_pull_request_job_takes_the_files_of_the_draft_job_and_commits_what_the_script_wrote():
-    """The artifact name is the one the draft job uploads, and the committed paths are the ones the script writes."""
-    name = "release-notes-${{ github.run_id }}-${{ github.run_attempt }}"
-    assert f"name: {name}" in _job("draft")
-    assert f"name: {name}" in _job("changelog-pr")
-    job = _job("changelog-pr")
+    """The artifact name is the one the draft job published as its output, so a re-run of failed jobs finds it."""
+    draft, job = _job("draft"), _job("changelog-pr")
+    # The draft job names the artifact once (run and attempt of the draft job) and hands the name over as an output.
+    assert "artifact: ${{ steps.artifact.outputs.name }}" in draft
+    naming = re.search(r"- name: Name the artifact\n(.*?)(?=\n      - )", draft, re.DOTALL)
+    assert naming
+    assert 'echo "name=release-notes-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"' in naming.group(1)
+    assert "name: ${{ steps.artifact.outputs.name }}" in draft  # the upload
+    assert "name: ${{ needs.draft.outputs.artifact }}" in job  # the download: not built from this job's attempt
+    assert "github.run_attempt" not in job
     assert 'git add CHANGELOG.md ".github/release/notes/${VERSION}.json"' in job
     assert rf.DEFAULT_CHANGELOG.as_posix() == "CHANGELOG.md"
     assert rf.DEFAULT_RECORDS.as_posix() == ".github/release/notes"

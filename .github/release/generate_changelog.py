@@ -32,6 +32,7 @@ import context_pack as cp  # noqa: E402
 from llm_client import LLMError, OllamaClient, estimate_message_tokens, estimate_tokens, validate_schema  # noqa: E402
 from notes_checks import (  # noqa: E402
     Check,
+    merge_repair,
     one_line,
     postprocess,
     problem_count,
@@ -177,8 +178,9 @@ def repair_notes(
 
     The request is the draft request, the draft as the model's own answer and the list of problems, so the start of
     the prompt is the same as before (a server that keeps its prompt cache reads only the new part). The rewritten
-    parts replace the draft only when the notes are still valid and the checks find fewer problems than before; any
-    other outcome (an invalid answer, a server error, no time, no room in the window) keeps the draft.
+    parts replace the draft only when the notes are still valid, no check that passed before fails now, and the
+    checks find fewer problems than before; any other outcome (an invalid answer, a server error, no time, no room in
+    the window) keeps the draft.
     """
     targets = repair_targets(checks)
     before = problem_count(checks)
@@ -206,20 +208,28 @@ def repair_notes(
         return skip(f"the prompt (~{used} tokens) and the answer limit do not fit in the context window")
     log(f"[repair] rewriting {', '.join(targets)} to fix {before} problem(s)")
     report["attempted"] = True
-    client.timeout = seconds_left
     try:
-        answer, result = client.chat_json_messages(messages, repair_schema(targets), attempts=1)
+        answer, result = client.chat_json_messages(
+            messages, repair_schema(targets), attempts=1, deadline=time.monotonic() + seconds_left
+        )
     except LLMError as error:
         return skip(f"the model gave no valid answer ({str(error)[:120]})")
     report.update(
         prompt_tokens=result.prompt_tokens, output_tokens=result.output_tokens, seconds=round(result.seconds, 1)
     )
-    merged, _ = postprocess({**notes, **{key: answer[key] for key in targets}})
+    merged, dropped = merge_repair(notes, answer, targets)
+    if dropped:  # an item of a rewritten part repeated the title of an untouched one: say so instead of hiding it
+        report["dropped_repeats"] = dropped
+        log(f"[repair] dropped {len(dropped)} rewritten item(s) whose title an untouched item already has: {dropped}")
     if validate_schema(NOTES_SCHEMA, merged):
         return skip("the rewritten notes do not satisfy the schema")
     repaired = verify_notes(merged, facts, pack_text)
     after = problem_count(repaired)
     report["problems_after"] = after
+    if len(repaired) == len(checks):  # the same checks in the same order: none that passed may fail now
+        broken = [new.text for old, new in zip(checks, repaired, strict=True) if old.ok and not new.ok]
+        if broken:
+            return skip(f"the rewrite breaks a check that passed in the draft ({broken[0][:100]}); the draft is kept")
     if after >= before:
         return skip(f"the checks find {after} problem(s) after the rewrite, {before} before; the draft is kept")
     report.update(accepted=True, reason=f"problems {before} -> {after}")
@@ -292,7 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     model_started = time.monotonic()
     try:
         notes, draft = client.chat_json_messages(
-            [{"role": "system", "content": system}, {"role": "user", "content": user}], NOTES_SCHEMA
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            NOTES_SCHEMA,
+            deadline=model_started + args.timeout,
         )
     except LLMError as error:
         log(f"error: {error}")

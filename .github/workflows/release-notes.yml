@@ -139,6 +139,10 @@ jobs:
     name: "Draft the notes with ${{ inputs.model }} (read-only)"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}
+    # The name of the uploaded artifact: the pull request job reads it from here, so "Re-run failed jobs" finds the
+    # draft of the first attempt (the draft job is not run again then, and its output stays).
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
     env:
       OLLAMA_HOST: "127.0.0.1:11434"
       OLLAMA_NUM_PARALLEL: "1"
@@ -239,11 +243,16 @@ jobs:
             grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" release-notes-out/ollama-server.log | tail -n 60 || true
           fi
 
+      - name: Name the artifact
+        id: artifact
+        if: always()
+        run: echo "name=release-notes-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the notes and the run files
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.artifact.outputs.name }}
           path: release-notes-out/
           if-no-files-found: warn
           retention-days: 30
@@ -252,13 +261,12 @@ jobs:
         if: always()
         env:
           OPEN_PR: ${{ inputs.open_pull_request }}
-          BRANCH_NAME: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [ "$OPEN_PR" != "true" ]; then
             echo "The pull request step was switched off: the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
-          elif [ "$BRANCH_NAME" != "$DEFAULT_BRANCH" ]; then
-            echo "This run is on $BRANCH_NAME, not on $DEFAULT_BRANCH: no pull request is opened, the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "This run is on $GITHUB_REF, not on refs/heads/$DEFAULT_BRANCH: no pull request is opened, the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "If the draft is complete, the next job opens the changelog pull request." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
@@ -267,8 +275,9 @@ jobs:
     name: "Open the changelog pull request"
     needs: draft
     # Only on the default branch: the files of the pull request come from this checkout, and a release is not made from
-    # another branch. Run from another branch to look at a draft only.
-    if: ${{ inputs.open_pull_request && github.ref_name == github.event.repository.default_branch }}
+    # another branch. Run from another branch to look at a draft only. (A comparison in an expression ignores the case
+    # of the letters, so the first step compares the whole ref again in the shell.)
+    if: ${{ inputs.open_pull_request && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -277,6 +286,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Check that this run is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error title=Not the default branch::This run is on $GITHUB_REF; the changelog pull request is opened only from refs/heads/$DEFAULT_BRANCH."
+            exit 1
+          fi
+
       # The commit that was drafted, not the tip of the branch, which may have moved on.
       - uses: actions/checkout@v7
         with:
@@ -285,7 +303,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.draft.outputs.artifact }}
           path: release-notes-out
 
       # Reads the files as text and JSON and writes CHANGELOG.md, the record of the release and the text of the pull
@@ -314,7 +332,9 @@ jobs:
           git switch -c "$BRANCH"
           git add CHANGELOG.md ".github/release/notes/${VERSION}.json"
           git commit -m "docs(changelog): release notes for $VERSION"
-          git push origin "$BRANCH"
+          # The lease with an empty value means: push only if the branch is still absent on GitHub. A branch that
+          # appeared after the check above makes the push fail instead of receiving the release commit.
+          git push --force-with-lease="refs/heads/$BRANCH:" origin "$BRANCH"
           args=(--base "$BASE_BRANCH" --head "$BRANCH" --title "docs(changelog): release notes for $VERSION" --body-file "$RUNNER_TEMP/pr-body.md")
           if [ "$PROBLEMS" != "0" ]; then args+=(--draft); fi
           if ! url=$(gh pr create "${args[@]}" 2> "$RUNNER_TEMP/gh-error.txt"); then

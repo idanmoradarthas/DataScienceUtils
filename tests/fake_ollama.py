@@ -36,6 +36,14 @@ def reply(
     }
 
 
+def _is_repair(payload: dict[str, Any]) -> bool:
+    """Return True for the repair request: the conversation ends with the follow-up that the generator builds."""
+    import prompts  # noqa: PLC0415 - the test modules put .github/release on the path before they import this one
+
+    last = str((payload.get("messages") or [{}])[-1].get("content") or "")
+    return last.startswith(prompts.REPAIR_TEMPLATE.split("{problems}")[0])
+
+
 class HttpFailure(Exception):
     """Raised by a responder to make the server answer with an HTTP error."""
 
@@ -185,12 +193,12 @@ class ScriptedModel:
         prompt_tokens = self.prompt_tokens_override or min(tokens, window)
         schema = payload.get("format")
         if isinstance(schema, dict):
-            return reply(json.dumps(self._structured(schema)), prompt_tokens=prompt_tokens)
+            return reply(json.dumps(self._structured(schema, _is_repair(payload))), prompt_tokens=prompt_tokens)
         return reply("ok", prompt_tokens=prompt_tokens)
 
-    def _structured(self, schema: dict[str, Any]) -> Any:
-        """Return JSON for the schemas the generator uses: the whole notes or only some parts of them."""
+    def _structured(self, schema: dict[str, Any], repair: bool) -> Any:
+        """Return JSON for the schemas the generator uses: the whole notes (draft) or some parts of them (repair)."""
         properties = list(schema.get("properties", {}))
-        if "release_title" in properties and len(properties) > 1 and len(schema.get("required", [])) > 1:
+        if not repair and "release_title" in properties and len(properties) > 1 and len(schema.get("required", [])) > 1:
             return self.notes
         return {name: self.repair.get(name, self.notes.get(name)) for name in properties}

@@ -1,9 +1,10 @@
 """Put the drafted release notes where the next release workflows read them, and read them back.
 
-``apply`` is the write step of the first release workflow. It takes the files the draft step produced (``changelog.md``,
-``run_report.json``), checks them, adds the new section to the top of ``CHANGELOG.md``, writes a small record with the
-tag, the date and the release title to ``.github/release/notes/<version>.json`` and writes the text of the pull
-request. It never calls a model and never runs anything the model wrote: the files are read as text and JSON only.
+``apply`` is the write step of the first release workflow. It takes the files the draft step produced
+(``changelog.md``, ``run_report.json``), checks them before it writes anything, adds the new section to the top of
+``CHANGELOG.md``, writes a small record with the tag, the date and the release title to
+``.github/release/notes/<version>.json`` and writes the text of the pull request. It never calls a model and never
+runs anything the model wrote: the files are read as text and JSON only.
 
 ``show`` is for the later workflows (the release page and the posts): after the pull request is merged, the section of
 ``CHANGELOG.md`` is the body of the release and the record holds its title and tag, so every later step reads the same
@@ -80,13 +81,21 @@ def record_path(directory: Path, version: str) -> Path:
 
 
 def clean_title(title: str) -> str:
-    """Return the release title on one line, or raise when it is empty or too long."""
+    """Return the release title on one line, or raise when it is empty."""
     one_line = " ".join(str(title).split())
     if not one_line:
         raise ReleaseFilesError("the release title is empty")
-    if len(one_line) > MAX_TITLE:
-        raise ReleaseFilesError(f"the release title is {len(one_line)} characters long, the limit is {MAX_TITLE}")
     return one_line
+
+
+def title_problem(title: str) -> str:
+    """Return what is wrong with a long release title (the pull request is opened as a draft), or an empty string."""
+    if len(title) <= MAX_TITLE:
+        return ""
+    return (
+        f"the release title is {len(title)} characters long and the limit is {MAX_TITLE}: shorten it in the JSON file "
+        "of the release before the next workflow reads it"
+    )
 
 
 def write_record(directory: Path, record: dict[str, Any]) -> Path:
@@ -159,6 +168,12 @@ def apply_notes(notes_dir: Path, changelog_path: Path, records_dir: Path) -> tup
     if report.get("version") != version or not DATE.match(date):
         raise ReleaseFilesError("changelog.md and run_report.json do not agree on the version")
     title = clean_title(report.get("release_title", ""))
+    checks = report.get("checks")
+    if not isinstance(checks, list) or not all(isinstance(check, dict) and "text" in check for check in checks):
+        raise ReleaseFilesError("run_report.json has no list of checks: the draft step did not finish")
+    failed = [check["text"] for check in checks if not check.get("ok")]
+    if problem := title_problem(title):
+        failed.append(problem)
     changelog = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else ""
     changelog_path.write_text(insert_section(changelog, section, version), encoding="utf-8")
     record = {
@@ -170,7 +185,6 @@ def apply_notes(notes_dir: Path, changelog_path: Path, records_dir: Path) -> tup
         "model": report.get("model"),
     }
     write_record(records_dir, record)
-    failed = [check["text"] for check in report.get("checks", []) if not check.get("ok")]
     return record, str(report.get("model", "an Ollama model")), failed
 
 

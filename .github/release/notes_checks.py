@@ -15,9 +15,12 @@ from typing import Any
 
 from prompts import (
     ITEM_TEXT_MAX_CHARS,
+    ITEM_TEXT_MIN_CHARS,
     ITEM_TITLE_MAX_CHARS,
+    ITEM_TITLE_MIN_CHARS,
     NOTE_KEYS,
     RELEASE_TITLE_MAX_CHARS,
+    RELEASE_TITLE_MIN_CHARS,
     SECTIONS,
     SKIPPED_BULLET_TITLES,
 )
@@ -97,11 +100,23 @@ def lower_small_words(title: str) -> tuple[str, int]:
     return " ".join(words), changed
 
 
+def _same_change(item: dict[str, str], other: dict[str, str]) -> bool:
+    """Return True when two items with one title are the same change: the same words or a named thing in common.
+
+    Two items with a title such as "Empty Input" that are about different functions are different changes and both
+    stay for the reader to judge.
+    """
+    if " ".join(item["text"].lower().split()) == " ".join(other["text"].lower().split()):
+        return True
+    return bool(set(BACKTICKED.findall(item["text"])) & set(BACKTICKED.findall(other["text"])))
+
+
 def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Remove what code can remove without a model; return the cleaned notes and a line for each kind of change.
 
     Pull request numbers are cut out of every text, bullets whose title is a left-out kind ("Documentation") are
-    dropped, an item with the same title as an earlier one is dropped, and the small words of a title ("And", "Of") are
+    dropped, an item that repeats an earlier one (the same title and the same text or the same named function) is
+    dropped, and the small words of a title ("And", "Of") are
     written in lower case. Nothing else is touched.
     """
     cleaned = dict(notes)
@@ -121,26 +136,50 @@ def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         return title
 
     cleaned["release_title"] = tidy(notes.get("release_title", ""))
-    seen: set[str] = set()
+    seen: dict[str, list[dict[str, str]]] = {}  # the kept items by title
     for key in SECTION_KEYS:
         kept = []
         for item in notes.get(key) or []:
             title = one_line(item["title"]).lower()
             if title in SKIPPED_BULLET_TITLES:
                 dropped_kinds += 1
-            elif title in seen:
+            elif any(_same_change(item, earlier) for earlier in seen.get(title, [])):
                 dropped_repeats += 1
             else:
-                seen.add(title)
+                seen.setdefault(title, []).append(item)
                 kept.append({"title": tidy(item["title"]), "text": strip_numbers(item["text"])})
         cleaned[key] = kept
     actions = [
         f"removed {removed_numbers} pull request reference(s)" if removed_numbers else "",
         f"dropped {dropped_kinds} bullet(s) of a left-out kind" if dropped_kinds else "",
-        f"dropped {dropped_repeats} item(s) with a title that was already used" if dropped_repeats else "",
+        f"dropped {dropped_repeats} item(s) that repeat an earlier item" if dropped_repeats else "",
         f"wrote {lowered} small word(s) of the titles in lower case" if lowered else "",
     ]
     return cleaned, [line for line in actions if line]
+
+
+def merge_repair(notes: dict[str, Any], answer: dict[str, Any], targets: list[str]) -> tuple[dict[str, Any], list[str]]:
+    """Put the rewritten parts ``targets`` of a repair ``answer`` into ``notes`` and clean only those parts.
+
+    The other parts stay as they are: they were cleaned and checked before. An item of a rewritten part that repeats
+    an untouched item (the same title and the same change) is dropped and the untouched one stays; the titles dropped
+    for that reason are returned so that the caller can report them.
+    """
+    cleaned, _ = postprocess({**notes, **{key: answer[key] for key in targets}})
+    merged = {**notes, **{key: cleaned[key] for key in targets}}
+    untouched = [item for key in SECTION_KEYS if key not in targets for item in notes.get(key) or []]
+
+    def repeats(item: dict[str, str]) -> bool:
+        title = one_line(item["title"]).lower()
+        return any(one_line(other["title"]).lower() == title and _same_change(item, other) for other in untouched)
+
+    dropped: list[str] = []
+    for key in targets:
+        if key not in SECTION_KEYS:
+            continue
+        dropped += [item["title"] for item in merged[key] if repeats(item)]
+        merged[key] = [item for item in merged[key] if not repeats(item)]
+    return merged, dropped
 
 
 def known_words(pack_text: str, facts: dict[str, Any]) -> set[str]:
@@ -316,7 +355,9 @@ def verify_notes(notes: dict[str, Any], facts: dict[str, Any], pack_text: str) -
     checks.append(
         _passed_or(
             [
-                f"`{name}` is described in changed and again in fixed: describe the change once, in fixed"
+                f"`{name}` is described in changed and again in fixed: if both items describe the same change, keep it "
+                "once, in the section the rules give it (fixed, or changed for a new check that raises an error); if "
+                "they are different changes, keep both and make each text say what it is about"
                 for name in repeated
             ],
             ["changed", "fixed"],
@@ -358,6 +399,17 @@ def verify_notes(notes: dict[str, Any], facts: dict[str, Any], pack_text: str) -
             _long_sections(notes),
             "the title and every item are within their length limits",
             f"too long: {'; '.join(too_long[:4])}" + (f"; and {len(too_long) - 4} more" if len(too_long) > 4 else ""),
+        )
+    )
+
+    too_short, short_keys = _too_short(notes)
+    checks.append(
+        _passed_or(
+            [f"too short: {line}" for line in too_short],
+            short_keys,
+            "the title and every item have enough text",
+            f"too short: {'; '.join(too_short[:4])}"
+            + (f"; and {len(too_short) - 4} more" if len(too_short) > 4 else ""),
         )
     )
     return checks
@@ -405,6 +457,32 @@ def _too_long(notes: dict[str, Any]) -> list[str]:
         if len(item["text"]) > ITEM_TEXT_MAX_CHARS:
             found.append(f"text of '{item['title']}' ({len(item['text'])} characters, at most {ITEM_TEXT_MAX_CHARS})")
     return found
+
+
+def _too_short(notes: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Return a description of every string below its minimum (the code may have cut text away) and their keys."""
+    found: list[str] = []
+    keys: list[str] = []
+    title = notes.get("release_title", "")
+    if len(title) < RELEASE_TITLE_MIN_CHARS:
+        found.append(f"release title ({len(title)} characters, at least {RELEASE_TITLE_MIN_CHARS})")
+        keys.append("release_title")
+    for key in SECTION_KEYS:
+        for item in notes.get(key) or []:
+            if len(item["title"]) < ITEM_TITLE_MIN_CHARS:
+                found.append(
+                    f"title of '{item['text'][:30]}...' ({len(item['title'])} characters, "
+                    f"at least {ITEM_TITLE_MIN_CHARS})"
+                )
+            elif len(item["text"]) < ITEM_TEXT_MIN_CHARS:
+                found.append(
+                    f"text of '{item['title']}' ({len(item['text'])} characters, at least {ITEM_TEXT_MIN_CHARS})"
+                )
+            else:
+                continue
+            if key not in keys:
+                keys.append(key)
+    return found, keys
 
 
 def _long_sections(notes: dict[str, Any]) -> list[str]:

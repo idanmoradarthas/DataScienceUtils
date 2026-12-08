@@ -11,6 +11,8 @@ import re
 import socket
 import sys
 import threading
+import time
+import types
 
 import pytest
 
@@ -305,3 +307,44 @@ def test_validate_schema_reports_the_problem_with_its_path(schema, value, fragme
     """The schema subset reports readable errors with the location."""
     assert any(fragment in error for error in lc.validate_schema(schema, value))
     assert lc.validate_schema({"type": "string"}, "fine") == []
+
+
+def test_a_deadline_that_has_passed_stops_the_call_before_the_first_request():
+    """No request is sent when the time of the run is already used up; it counts as a failure."""
+    with _plain_server(lambda payload, server: fo.reply('{"n": 1}')) as server:
+        client = lc.OllamaClient("fake:1b", host=server.host)
+        with pytest.raises(lc.LLMError, match="time limit is reached before the first request"):
+            client.chat_json_messages([{"role": "user", "content": "q"}], ANSWER_SCHEMA, deadline=time.monotonic() - 1)
+        assert server.requests == []
+        assert client.usage.failures == 1
+
+
+def test_no_second_attempt_starts_after_the_deadline(monkeypatch: pytest.MonkeyPatch):
+    """The clock is read before each attempt; after the first invalid answer the time is up, so the call stops."""
+    clock = iter([100.0, 100.0, 100.0, 111.0, 111.0, 111.0])  # the deadline is 110; the second attempt finds 111
+    monkeypatch.setattr(lc, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+    with _plain_server(lambda payload, server: fo.reply("oops")) as server:
+        client = lc.OllamaClient("fake:1b", host=server.host)
+        with pytest.raises(lc.LLMError, match="no time left for another attempt"):
+            client.chat_json_messages([{"role": "user", "content": "q"}], ANSWER_SCHEMA, deadline=110.0)
+        assert len(server.requests) == 1
+
+
+def test_every_request_gets_only_the_time_that_is_left_until_the_deadline():
+    """The timeout of each request is what remains, so two attempts together cannot pass the deadline."""
+    seen: list[float | None] = []
+    with _plain_server(lambda payload, server: fo.reply("oops")) as server:
+        client = lc.OllamaClient("fake:1b", host=server.host, timeout=9999)
+        real = client._request  # noqa: SLF001
+
+        def spy(path, payload=None, *, timeout=None):
+            seen.append(timeout)
+            return real(path, payload, timeout=timeout)
+
+        client._request = spy  # noqa: SLF001
+        with pytest.raises(lc.LLMError):
+            client.chat_json_messages([{"role": "user", "content": "q"}], ANSWER_SCHEMA, deadline=time.monotonic() + 50)
+    assert len(seen) == 2
+    assert seen[0] is not None
+    assert seen[1] is not None
+    assert 0 < seen[1] <= seen[0] <= 50

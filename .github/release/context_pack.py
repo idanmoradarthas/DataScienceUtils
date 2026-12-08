@@ -391,12 +391,13 @@ def diff_params(old: list[Param], new: list[Param]) -> ParamDiff:
         if fresh.kind not in positional:
             continue
         later = [
-            param.name
+            param
             for param in new[new_index[fresh.name] + 1 :]
             if param.kind in positional and param.name in old_by_name and old_by_name[param.name].kind in positional
         ]
         if later:
-            diff.positional_shift.append(f"{fresh.name} inserted before {later[0]}")
+            only = " (positional-only)" if later[0].kind == "posonly" else ""
+            diff.positional_shift.append(f"{fresh.name} inserted before {later[0].name}{only}")
     return diff
 
 
@@ -717,8 +718,9 @@ SECTION_LABELS = {"breaking_changes": "Breaking Changes", "added": "Added", "cha
 DEV_EXTRAS = {"test", "tests", "dev", "docs", "doc", "lint", "build", "typing"}  # extras for maintainers, not users
 DEPENDENCY_CHANGE = re.compile(r"^dependency changed: (?P<name>\S+) (?P<old>.+?) -> (?P<new>.+)$")
 LOWER_BOUND = re.compile(r">=\s*(\d+(?:\.\d+)*)")
+JOB_STATUS = re.compile(r"\s*\((?:blocking|advisory|non-blocking)\)\s*$")
 CI_STATUS_JOB = re.compile(r"(?:^|[:;])\s*([^:;]*\((?:blocking|advisory|non-blocking)\))")
-POSITIONAL_SHIFT = re.compile(r"^(?P<new>\S+) inserted before (?P<later>\S+)$")
+POSITIONAL_SHIFT = re.compile(r"^(?P<new>\S+) inserted before (?P<later>\S+)(?P<only> \(positional-only\))?$")
 INSTALLER = re.compile(r"^install\.\w+$")
 DEPENDENCY_ADDED = re.compile(r"^dependency added: (?P<name>\S+) (?P<spec>.+)$")
 UPPER_BOUND = re.compile(r"<=?\s*\d+(?:\.\d+)*")
@@ -807,6 +809,31 @@ def _python_requirement(packaging: list[str]) -> list[Requirement]:
     return [Requirement("breaking_changes", "Python support: " + "; ".join(parts), terms, same_item=False)]
 
 
+def _cap(spec: str) -> tuple[int, ...] | None:
+    """Return the upper bound of a requirement such as ``<3.3.0`` as a tuple of numbers."""
+    match = UPPER_BOUND.search(spec)
+    return tuple(int(part) for part in re.findall(r"\d+", match.group(0))) if match else None
+
+
+def _cap_is_news(old: str, new: str) -> bool:
+    """Return True when ``new`` has an upper bound that ``old`` had not, or a lower (stricter) one."""
+    after = _cap(new)
+    before = _cap(old)
+    return after is not None and (before is None or after < before)
+
+
+def _upper_bound_requirement(name: str, spec: str) -> list[Requirement]:
+    """Return the requirement for a dependency whose spec ``spec`` has an upper bound (``<3.3.0``), or nothing."""
+    bound = UPPER_BOUND.search(spec)
+    if not bound:
+        return []
+    text = (
+        f"New upper bound on a dependency: {name} {spec} (an environment with a newer {name} has to "
+        f"downgrade it); report it next to the raised minimums"
+    )
+    return [Requirement("breaking_changes", text, [name, bound.group(0).lstrip("<= ")], same_item=True)]
+
+
 def _dependency_requirements(packaging: list[str]) -> list[Requirement]:
     """Return one requirement per dependency whose minimum version was raised or that got an upper bound."""
     found = []
@@ -818,16 +845,12 @@ def _dependency_requirements(packaging: list[str]) -> list[Requirement]:
                 minimum = _minimum(match.group("new")) or ""
                 text = f"Raised minimum: {match.group('name')} {match.group('old')} -> {match.group('new')}"
                 found.append(Requirement("breaking_changes", text, [match.group("name"), minimum], same_item=True))
+            if _cap_is_news(match.group("old"), match.group("new")):
+                found += _upper_bound_requirement(match.group("name"), match.group("new"))
             continue
         match = DEPENDENCY_ADDED.match(line)
-        bound = UPPER_BOUND.search(match.group("spec")) if match else None
-        if match and bound:
-            name, spec = match.group("name"), match.group("spec")
-            text = (
-                f"New upper bound on a dependency: {name} {spec} (an environment with a newer {name} has to "
-                f"downgrade it); report it next to the raised minimums"
-            )
-            found.append(Requirement("breaking_changes", text, [name, bound.group(0).lstrip("<= ")], same_item=True))
+        if match:
+            found += _upper_bound_requirement(match.group("name"), match.group("spec"))
     return found
 
 
@@ -894,7 +917,15 @@ def _signature_requirements(diff: ApiDiff) -> list[Requirement]:
         function = change.new.rsplit(".", 1)[-1]
         for shift in change.diff.positional_shift:
             match = POSITIONAL_SHIFT.match(shift)
-            if match:
+            if match and match.group("only"):  # it cannot be passed by keyword: the advice is to check the calls
+                text = (
+                    f"{function}: the new parameter {match.group('new')} was inserted before {match.group('later')}, "
+                    f"which can only be passed by position, so a call that passed {match.group('later')} by "
+                    f"position now breaks: tell users to pass the arguments by position in the new order (it cannot be "
+                    f"passed by keyword)"
+                )
+                found.append(Requirement("changed", text, [match.group("later"), "position"], same_item=True))
+            elif match:
                 text = (
                     f"{function}: the new parameter {match.group('new')} was inserted before {match.group('later')}, "
                     f"so a call that passed {match.group('later')} by position now breaks: tell users to pass "
@@ -920,7 +951,7 @@ def _parameter_requirements(diff: ApiDiff) -> list[Requirement]:
             continue
         function = change.new.rsplit(".", 1)[-1]
         text = f"{function}: new parameters {', '.join(names)}. Name each one in backticks and say what it is for"
-        found.append(Requirement(None, text, [f"`{name}`" for name in names]))
+        found.append(Requirement(None, text, [function, *(f"`{name}`" for name in names)], same_item=True))
     return found
 
 
@@ -930,7 +961,7 @@ def _model_family(tag: str) -> str:
     return match.group(0).lower() if match else tag.lower()
 
 
-def _skills_tools_requirement(repo: Path, head: str) -> list[Requirement]:
+def _skills_tools_fact(repo: Path, head: str) -> tuple[str, list[str]] | None:
     """Return the tools behind the skills checks: SkillEvaluator and the Ollama models that judge duplicates."""
     requirements = git_show(repo, head, "requirements-skills.txt") or ""
     pins = git_show(repo, head, ".github/tier2/pins.env") or ""
@@ -951,10 +982,7 @@ def _skills_tools_requirement(repo: Path, head: str) -> list[Requirement]:
             terms.append(family)
     if served:
         parts.append(f"the advisory duplicate check is judged by the Ollama-served models {' and '.join(served)}")
-    if not parts:
-        return []
-    text = f"Skills validation tools: {'; '.join(parts)}. Name them in the same item as the CI jobs"
-    return [Requirement("changed", text, terms, same_item=True)]
+    return (f"Skills validation tools: {'; '.join(parts)}", terms) if parts else None
 
 
 def _matrix_versions(matrix: str) -> list[str]:
@@ -967,7 +995,7 @@ def _matrix_versions(matrix: str) -> list[str]:
     return versions
 
 
-def _build_requirement(workflows: list[str]) -> list[Requirement]:
+def _build_fact(workflows: list[str]) -> tuple[str, list[str]] | None:
     """Return the test matrix and the operating-system jobs that a workflow gained (for example the Build workflow)."""
     parts: list[str] = []
     terms: list[str] = []
@@ -984,26 +1012,36 @@ def _build_requirement(workflows: list[str]) -> list[Requirement]:
                 if word in text:
                     parts.append(f"{match['workflow']} has a new {name} job ({match['job'].strip()})")
                     terms.append(name)
-    if not parts:
-        return []
-    return [Requirement("changed", f"CI test matrix and jobs: {'; '.join(parts)}. Say so in the CI item", terms)]
+    return (f"CI test matrix and jobs: {'; '.join(parts)}", terms) if parts else None
 
 
-def _ci_requirement(repo: Path, head: str, workflows: list[str]) -> list[Requirement]:
-    """Return the blocking and advisory CI jobs, the tools behind the skills checks and what the test matrix gained."""
+def _jobs_fact(workflows: list[str]) -> tuple[str, list[str]] | None:
+    """Return the blocking and advisory jobs; the terms are the name of every job and the status words in use."""
     jobs: list[str] = []
     for line in workflows:
         jobs += [match.strip() for match in CI_STATUS_JOB.findall(line)]
     jobs = list(dict.fromkeys(jobs))
     if not jobs:
-        return []
+        return None
+    names = [JOB_STATUS.sub("", job).strip() for job in jobs]
     words = [word for word in ("blocking", "advisory") if any(word in job for job in jobs)]
-    jobs_requirement = Requirement(
-        "changed",
-        f"CI jobs and their status: {'; '.join(jobs)}. Name each job and say whether it is blocking or advisory",
-        words,
-    )
-    return [jobs_requirement, *_skills_tools_requirement(repo, head), *_build_requirement(workflows)]
+    return f"CI jobs and their status: {'; '.join(jobs)}", [*dict.fromkeys(names), *words]
+
+
+def _ci_requirement(repo: Path, head: str, workflows: list[str]) -> list[Requirement]:
+    """Return the one CI item: the jobs and their status, the tools behind the skills checks, what the Build gained.
+
+    The facts are checked together, in one item of ``changed``: the jobs by name next to their status, and, when any
+    job is reported, the tools behind the skills checks. A change of the test matrix is reported without any job.
+    """
+    jobs, build = _jobs_fact(workflows), _build_fact(workflows)
+    if not jobs and not build:
+        return []
+    facts = [fact for fact in (jobs, _skills_tools_fact(repo, head) if jobs else None, build) if fact]
+    text = "CI item, all in ONE item: " + ". ".join(fact for fact, _ in facts) + ". "
+    text += "Name each job and say whether it is blocking or advisory" if jobs else "Say so in the CI item"
+    terms = list(dict.fromkeys(term for _, fact_terms in facts for term in fact_terms))
+    return [Requirement("changed", text, terms, same_item=True)]
 
 
 def _fix_requirements(changes: list[Change], diff: ApiDiff, api_new: Api) -> list[Requirement]:

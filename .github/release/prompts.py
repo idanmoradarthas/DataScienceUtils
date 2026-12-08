@@ -28,12 +28,16 @@ NOTE_KEYS = ("release_title", *(key for key, _ in SECTIONS))
 RELEASE_TITLE_MAX_CHARS = 110
 ITEM_TITLE_MAX_CHARS = 70
 ITEM_TEXT_MAX_CHARS = 900
+# The minimum lengths are in the schemas; ``notes_checks`` checks them again after the code has cleaned the text.
+RELEASE_TITLE_MIN_CHARS = 12
+ITEM_TITLE_MIN_CHARS = 3
+ITEM_TEXT_MIN_CHARS = 20
 
 ITEM_SCHEMA = {
     "type": "object",
     "properties": {
-        "title": {"type": "string", "minLength": 3},
-        "text": {"type": "string", "minLength": 20},
+        "title": {"type": "string", "minLength": ITEM_TITLE_MIN_CHARS},
+        "text": {"type": "string", "minLength": ITEM_TEXT_MIN_CHARS},
     },
     "required": ["title", "text"],
 }
@@ -47,7 +51,7 @@ def _items(maximum: int) -> dict:
 NOTES_SCHEMA = {
     "type": "object",
     "properties": {
-        "release_title": {"type": "string", "minLength": 12},
+        "release_title": {"type": "string", "minLength": RELEASE_TITLE_MIN_CHARS},
         "breaking_changes": _items(6),
         "added": _items(14),
         "changed": _items(12),
