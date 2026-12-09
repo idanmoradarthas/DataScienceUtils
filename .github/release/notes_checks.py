@@ -110,28 +110,26 @@ def _similar(first: set[str], second: set[str]) -> bool:
     return len(first & second) / max(len(first | second), 1) >= SAME_CHANGE_OVERLAP
 
 
-def _same_change(item: dict[str, str], other: dict[str, str]) -> bool:
-    """Return True when two items with one title are the same change.
+def _repeat_key(item: dict[str, str]) -> tuple[str, str]:
+    """Return what makes an item a word-for-word repeat of another: its title and its text, in one case and line.
 
-    They are when the text is the same, or when they name the same thing and have enough long words in common (the
-    share that the check of repeated changes uses). Two items with a title such as "Empty Input" about different
-    functions, or two that name one function but say different things about it, are different changes and both stay
-    for the reader to judge.
+    Pull request numbers are left out, as the cleanup cuts them. Only this exact match is a reason to delete an item:
+    two items with one title that merely name the same function or share words can be two changes, and the check of
+    repeated changes (``changed`` against ``fixed``) hands those to the repair or to the reader instead.
     """
-    if " ".join(item["text"].lower().split()) == " ".join(other["text"].lower().split()):
-        return True
-    if not set(BACKTICKED.findall(item["text"])) & set(BACKTICKED.findall(other["text"])):
-        return False
-    return _similar(_long_words(item["text"]), _long_words(other["text"]))
+    text = item["text"]
+    for pattern in (PR_IN_PARENTHESES, PR_WITH_WORD, PR_REFERENCE):
+        text = pattern.sub("", text)
+    return one_line(item["title"]).lower(), " ".join(text.lower().split())
 
 
 def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Remove what code can remove without a model; return the cleaned notes and a line for each kind of change.
 
     Pull request numbers are cut out of every text, bullets whose title is a left-out kind ("Documentation") are
-    dropped, an item that repeats an earlier one (the same title and the same change, see ``_same_change``) is
-    dropped, and the small words of a title ("And", "Of") are
-    written in lower case. Nothing else is touched.
+    dropped, an item that repeats an earlier one word for word (the same title and the same text, see
+    ``_repeat_key``) is dropped, and the small words of a title ("And", "Of") are written in lower case. Nothing
+    else is touched: an item that only looks like another one stays.
     """
     cleaned = dict(notes)
     removed_numbers = dropped_kinds = dropped_repeats = lowered = 0
@@ -150,17 +148,17 @@ def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         return title
 
     cleaned["release_title"] = tidy(notes.get("release_title", ""))
-    seen: dict[str, list[dict[str, str]]] = {}  # the kept items by title
+    seen: set[tuple[str, str]] = set()  # the title and the text of every kept item
     for key in SECTION_KEYS:
         kept = []
         for item in notes.get(key) or []:
             title = one_line(item["title"]).lower()
             if title in SKIPPED_BULLET_TITLES:
                 dropped_kinds += 1
-            elif any(_same_change(item, earlier) for earlier in seen.get(title, [])):
+            elif _repeat_key(item) in seen:
                 dropped_repeats += 1
             else:
-                seen.setdefault(title, []).append(item)
+                seen.add(_repeat_key(item))
                 kept.append({"title": tidy(item["title"]), "text": strip_numbers(item["text"])})
         cleaned[key] = kept
     actions = [
@@ -176,16 +174,16 @@ def merge_repair(notes: dict[str, Any], answer: dict[str, Any], targets: list[st
     """Put the rewritten parts ``targets`` of a repair ``answer`` into ``notes`` and clean only those parts.
 
     The other parts stay as they are: they were cleaned and checked before. An item of a rewritten part that repeats
-    an untouched item (the same title and the same change) is dropped and the untouched one stays; the titles dropped
-    for that reason are returned so that the caller can report them.
+    an untouched item word for word (the same title and the same text) is dropped and the untouched one stays; the
+    titles dropped for that reason are returned so that the caller can report them. An item that only looks like an
+    untouched one stays.
     """
     cleaned, _ = postprocess({**notes, **{key: answer[key] for key in targets}})
     merged = {**notes, **{key: cleaned[key] for key in targets}}
-    untouched = [item for key in SECTION_KEYS if key not in targets for item in notes.get(key) or []]
+    untouched = {_repeat_key(item) for key in SECTION_KEYS if key not in targets for item in notes.get(key) or []}
 
     def repeats(item: dict[str, str]) -> bool:
-        title = one_line(item["title"]).lower()
-        return any(one_line(other["title"]).lower() == title and _same_change(item, other) for other in untouched)
+        return _repeat_key(item) in untouched
 
     dropped: list[str] = []
     for key in targets:

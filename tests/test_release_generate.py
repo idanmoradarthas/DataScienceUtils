@@ -461,13 +461,13 @@ def test_problem_count_and_repair_targets_follow_the_failed_checks():
 
 
 def test_postprocess_removes_numbers_left_out_kinds_and_repeats_and_nothing_else():
-    """Code removes what it can: pull request numbers, left-out bullets, a second item with the same title."""
+    """Code removes what it can: pull request numbers, left-out bullets, a word-for-word repeat of an item."""
     notes = {
         "release_title": "Zebra Curves (#12) and More",
         "breaking_changes": [],
         "added": [
             _item("Zebra Curve", "Added `plot_zebra_curve` (#7), see pull request #8 and PR #9. Kept: `a[#1x]`."),
-            _item("Zebra Curve", "Added `plot_zebra_curve` again, in other words."),
+            _item("zebra curve", "ADDED `plot_zebra_curve` (#7),  see pull request #8 and PR #9. Kept: `a[#1x]`."),
             _item("Documentation", "Docs were updated."),
         ],
         "changed": [_item("Plots", "Fixed in (PR #5, #6) and nothing else.")],
@@ -486,8 +486,8 @@ def test_postprocess_removes_numbers_left_out_kinds_and_repeats_and_nothing_else
     assert nc.postprocess(cleaned) == (cleaned, [])
 
 
-def test_items_with_one_title_are_dropped_only_when_they_are_the_same_change():
-    """The same title and the same text or the same named function is a repeat; another function is another change."""
+def test_an_item_is_deleted_only_when_it_repeats_another_one_word_for_word():
+    """The same title and the same text is a repeat; the same title and the same function is another change."""
     notes = {
         **GOOD_NOTES,
         "added": [],
@@ -500,27 +500,26 @@ def test_items_with_one_title_are_dropped_only_when_they_are_the_same_change():
         ],
     }
     cleaned, actions = nc.postprocess(notes)
-    assert [item["text"].split()[0] for item in cleaned["fixed"]] == ["`mean_abs`", "The"]
-    assert len(cleaned["changed"]) == 1  # the item about plot_zebra_curve in changed is kept, its repeat is dropped
-    assert actions == ["dropped 2 item(s) that repeat an earlier item"]
+    assert [item["text"].split()[0] for item in cleaned["fixed"]] == ["`mean_abs`", "`plot_zebra_curve`", "The"]
+    assert len(cleaned["changed"]) == 1
+    assert actions == ["dropped 1 item(s) that repeat an earlier item"]
 
 
-def test_two_items_that_name_one_function_but_say_different_things_both_stay():
-    """A named function in common is not enough: the words have to be about the same change as well."""
-    notes = {
-        **GOOD_NOTES,
-        "added": [],
-        "changed": [_item("Input Validation", "`mean_abs` now rejects negative weights with a ValueError.")],
-        "fixed": [_item("Input Validation", "`mean_abs` no longer crashes on an empty list of values, it returns 0.")],
-    }
+def test_items_that_only_look_alike_are_never_deleted_and_a_verbatim_copy_in_another_section_is():
+    """The words two items share are a hint for the repair, not proof: nothing but an exact repeat is deleted."""
+    changed = _item("Input Validation", "`mean_abs` rejects negative weights when validating input arrays.")
+    fixed = _item("Input Validation", "`mean_abs` handles empty weights when validating input arrays.")
+    notes = {**GOOD_NOTES, "added": [], "changed": [changed], "fixed": [fixed]}  # six of ten long words in common
     cleaned, actions = nc.postprocess(notes)
-    assert [len(cleaned["changed"]), len(cleaned["fixed"])] == [1, 1]
+    assert (cleaned["changed"], cleaned["fixed"]) == ([changed], [fixed])
     assert not any("repeat" in action for action in actions)
-    repeat = {
+    reworded = {
         **notes,
         "fixed": [_item("Input Validation", "`mean_abs` now rejects every negative weight with a ValueError.")],
     }
-    assert len(nc.postprocess(repeat)[0]["fixed"]) == 0  # the same change in other words is still one change
+    assert len(nc.postprocess(reworded)[0]["fixed"]) == 1  # the same change in other words stays, for the reader
+    copy = {**notes, "fixed": [_item("INPUT VALIDATION", changed["text"].upper())]}
+    assert nc.postprocess(copy)[0]["fixed"] == []
 
 
 def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_repeat_of_it():
@@ -533,13 +532,16 @@ def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_rep
     answer = {
         "added": [
             _item("Zebra Curve", "Added `plot_zebra_curve` and plots it (#9)."),
-            _item("Mean Value", "Added the mean absolute value that `mean_abs` now returns."),  # the same change
+            _item("Mean Value", "`mean_abs` now returns the  mean absolute value (#3)."),  # a word-for-word repeat
+            _item(
+                "Mean Value", "Added the mean absolute value that `mean_abs` now returns."
+            ),  # the same change, reworded
             _item("Mean Value", "Added the new `axis_color` option of `plot_zebra_curve`."),  # another change
         ]
     }
     merged, dropped = nc.merge_repair(notes, answer, ["added"])
     assert merged["fixed"] == notes["fixed"]  # untouched, word for word
-    assert [item["text"][:12] for item in merged["added"]] == ["Added `plot_", "Added the ne"]
+    assert [item["text"][:12] for item in merged["added"]] == ["Added `plot_", "Added the me", "Added the ne"]
     assert "(#9)" not in merged["added"][0]["text"]  # the rewritten part is cleaned
     assert dropped == ["Mean Value"]
     assert merged["changed"] == notes["changed"]
