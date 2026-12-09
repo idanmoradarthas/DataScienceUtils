@@ -522,6 +522,24 @@ def test_items_that_only_look_alike_are_never_deleted_and_a_verbatim_copy_in_ano
     assert nc.postprocess(copy)[0]["fixed"] == []
 
 
+def test_a_pull_request_number_in_a_title_does_not_make_a_repeat_a_different_item():
+    """Titles that differ only by a pull request number, with one text, are one item: the cleanup cuts it."""
+    text = "`mean_abs` now returns the mean absolute value of the weights."
+    notes = {
+        **GOOD_NOTES,
+        "added": [],
+        "changed": [_item("Mean Absolute Value (#7)", text), _item("Mean Absolute Value", text)],
+        "fixed": [_item("Mean Absolute Value (#7)", "`mean_abs` no longer ignores the sample weights of the values.")],
+    }
+    cleaned, actions = nc.postprocess(notes)
+    assert cleaned["changed"] == [_item("Mean Absolute Value", text)]
+    assert [item["text"][:12] for item in cleaned["fixed"]] == ["`mean_abs` n"]  # another body: another item
+    assert "dropped 1 item(s) that repeat an earlier item" in actions
+    untouched = {**GOOD_NOTES, "fixed": [_item("Mean Absolute Value", text)]}
+    merged, dropped = nc.merge_repair(untouched, {"added": [_item("Mean Absolute Value (#7)", text)]}, ["added"])
+    assert (merged["added"], dropped) == ([], ["Mean Absolute Value"])  # cleaned first, then compared
+
+
 def test_a_repair_never_removes_an_untouched_item_and_drops_only_a_rewritten_repeat_of_it():
     """The rewritten part is cleaned alone; an untouched part stays as it was, even if the rewrite uses its title."""
     notes = {

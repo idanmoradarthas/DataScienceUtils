@@ -113,14 +113,18 @@ def _similar(first: set[str], second: set[str]) -> bool:
 def _repeat_key(item: dict[str, str]) -> tuple[str, str]:
     """Return what makes an item a word-for-word repeat of another: its title and its text, in one case and line.
 
-    Pull request numbers are left out, as the cleanup cuts them. Only this exact match is a reason to delete an item:
-    two items with one title that merely name the same function or share words can be two changes, and the check of
-    repeated changes (``changed`` against ``fixed``) hands those to the repair or to the reader instead.
+    Pull request numbers are left out of the title and of the text, as the cleanup cuts them. Only this exact match
+    is a reason to delete an item: two items with one title that merely name the same function or share words can be
+    two changes, and the check of repeated changes (``changed`` against ``fixed``) hands those to the repair or to the
+    reader instead.
     """
-    text = item["text"]
-    for pattern in (PR_IN_PARENTHESES, PR_WITH_WORD, PR_REFERENCE):
-        text = pattern.sub("", text)
-    return one_line(item["title"]).lower(), " ".join(text.lower().split())
+
+    def plain(text: str) -> str:
+        for pattern in (PR_IN_PARENTHESES, PR_WITH_WORD, PR_REFERENCE):
+            text = pattern.sub("", text)
+        return " ".join(text.lower().split())
+
+    return plain(item["title"]), plain(item["text"])
 
 
 def postprocess(notes: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
