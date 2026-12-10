@@ -420,6 +420,11 @@ def test_clean_body_drops_noise_and_caps_length():
         ("def f(a, b): ...", "def f(a): ...", {"removed": ["b"]}),
         ("def f(a, *, b=1): ...", "def f(a, *, b=1, c=None): ...", {"added": ["c = None"]}),
         ("def f(a, c=None): ...", "def f(a, b=0, c=None): ...", {"positional_shift": ["b inserted before c"]}),
+        (
+            "def f(a, c=None, /): ...",
+            "def f(a, b=0, c=None, /): ...",
+            {"positional_shift": ["b inserted before c (positional-only)"]},
+        ),
         ("def f(a, b=1): ...", "def f(a, *, b=1): ...", {"kind_changed": ["b: positional-or-keyword -> keyword-only"]}),
         ("def f(a, b): ...", "def f(a, /, b): ...", {"kind_changed": ["a: positional-or-keyword -> positional-only"]}),
         ("def f(*, a): ...", "def f(a): ...", {"kind_changed": ["a: keyword-only -> positional-or-keyword"]}),
@@ -449,6 +454,26 @@ def test_a_parameter_that_became_keyword_only_is_reported_in_the_pack(tmp_path: 
     analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
     pack, _ = cp.build_pack(analysis, 4000)
     assert "pkg.m.f: parameter kind changed: b: positional-or-keyword -> keyword-only" in pack
+
+
+def test_every_new_parameter_of_an_existing_function_is_a_must_mention_in_backticks(tmp_path: Path):
+    """The names are required in backticks, so a common word such as ``order`` cannot be met by accident."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(
+        repo, "Initial", {"pkg/__init__.py": "", "pkg/m.py": "def f(a):\n    return a\n\n\ndef g(a):\n    return a\n"}
+    )
+    _git(repo, "tag", "1.0.0")
+    new = "def f(a, order=None, *, chance_level_kw=None):\n    return a\n\n\ndef g(a):\n    return a\n"
+    _commit(repo, "Add parameters to f (#2)", {"pkg/m.py": new})
+    analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
+    (requirement,) = [item for item in analysis.requirements if "new parameters" in item.text]
+    assert requirement.section is None
+    assert requirement.terms == ["f", "`order`", "`chance_level_kw`"]  # the function and its names, in one item
+    assert requirement.same_item is True
+    assert requirement.text.startswith("f: new parameters order, chance_level_kw.")
+    assert "g:" not in requirement.text
 
 
 def test_a_docstring_change_after_the_first_paragraph_is_an_implementation_change(tmp_path: Path):
@@ -544,6 +569,7 @@ def test_pack_contains_every_section_and_the_key_facts(analysis: cp.Analysis):
     text, info = cp.build_pack(analysis, budget_tokens=16000)
     headings = [line for line in text.splitlines() if re.match(r"## \d+\. ", line)]
     assert [heading.split(". ", 1)[1].split(" (")[0] for heading in headings] == [
+        "MUST-MENTION FACTS",
         "RANGE",
         "PUBLIC API CHANGES",
         "SUPPORT MATRIX AND DEPENDENCIES",
@@ -654,3 +680,294 @@ def test_cli_without_a_release_tag_exits_with_an_error(tmp_path: Path, capsys: p
     _git(tmp_path, "init", "-q")
     assert cp.main(["--repo", str(tmp_path)]) == 2
     assert "no release tag" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- must-mention facts
+
+
+def _lines(analysis: cp.Analysis) -> dict[str, str]:
+    """Return the text of every requirement, keyed by the first words of the line."""
+    return {" ".join(item.text.split()[:2]): item.text for item in analysis.requirements}
+
+
+def test_the_must_mention_facts_come_from_the_code_and_are_the_first_section(analysis: cp.Analysis):
+    """The facts a reader cannot do without are computed, grouped by section, and shown before everything else."""
+    text, _ = cp.build_pack(analysis, budget_tokens=16000)
+    section = text.split("## 1. ")[1].split("\n## 2. ")[0]
+    assert section.startswith("MUST-MENTION FACTS")
+    lines = _lines(analysis)
+    assert "requires-python >=3.10 -> >=3.11; dropped Python 3.10" in lines["Python support:"]
+    assert lines["Raised minimum:"] == "Raised minimum: pandas >=2.1.4 -> >=3.0.0"
+    assert "2 names no longer import from lib.metrics (ImportError at head)" in lines["Moved imports:"]
+    assert "lib.metrics.basic (plot_b); lib.metrics.curves (plot_a)" in lines["Moved imports:"]
+    assert "list every moved name" in lines["Moved imports:"]
+    assert "New public symbols" in lines["New public"]
+    assert "New install extra lib[nlp] (installs sentence-transformers>=3.0.0)" in lines["New install"]
+    assert "1 new Agent Skills: one; new installer scripts: install.sh" in lines["1 new"]
+    assert "the new parameter sparse was inserted before tokenizer" in lines["tags: the"]
+    assert "pass tokenizer by keyword" in lines["tags: the"]
+    assert "Tier 2" not in section  # the fixture has no Tier 2 jobs
+    assert "CI jobs and their status: Static validation (blocking); Dedup (advisory)" in lines["CI item,"]
+    assert lines["CI item,"].startswith("CI item, all in ONE item: ")
+    sections = [item.section for item in analysis.requirements]
+    order = ["breaking_changes", "added", "changed", "fixed", None]
+    assert sections == sorted(sections, key=order.index)  # a fact without a section comes last
+
+
+def test_a_requirement_names_what_a_check_has_to_find(analysis: cp.Analysis):
+    """The terms are the exact names and numbers; keyword advice has to be in one item with the shifted parameter."""
+    by_start = {item.text.split(":")[0]: item for item in analysis.requirements}
+    assert by_start["Python support"].terms == ["3.11", "3.10"]
+    assert (by_start["Raised minimum"].terms, by_start["Raised minimum"].same_item) == (["pandas", "3.0.0"], True)
+    moved = by_start["Moved imports"]
+    assert moved.terms == ["lib.metrics", "lib.metrics.basic", "lib.metrics.curves", "plot_a", "plot_b"]
+    assert moved.section == "breaking_changes"
+    shift = next(item for item in analysis.requirements if "was inserted before" in item.text)
+    assert (shift.section, shift.terms, shift.same_item) == ("changed", ["tokenizer", "keyword"], True)
+    parameters = {item.text.split(":")[0]: item for item in analysis.requirements if ": new parameters " in item.text}
+    assert (parameters["tags"].section, parameters["tags"].terms) == (None, ["tags", "`sparse`"])
+    assert parameters["tags"].same_item is True  # the function and the parameter in one item
+    ci = by_start["CI item, all in ONE item"]
+    assert (ci.section, ci.terms, ci.same_item) == (
+        "changed",
+        ["Static validation", "Dedup", "blocking", "advisory", "3.12"],  # the jobs, and the matrix of the fixture
+        True,
+    )
+    assert "now covers Python 3.12" in ci.text
+    assert by_start["New install extra lib[nlp] (installs sentence-transformers>=3.0.0)"].terms == ["lib[nlp]"]
+    assert by_start["1 new Agent Skills"].terms == ["one", "install.sh"]
+
+
+def test_a_possible_rename_is_information_only(analysis: cp.Analysis):
+    """A rename found by position and type may be wrong, so the notes are not required to repeat it."""
+    renames = [item for item in analysis.requirements if "possibly renamed" in item.text]
+    assert len(renames) == 1
+    assert "add_line was possibly renamed to plot_chance_level" in renames[0].text
+    assert (renames[0].section, renames[0].terms) == ("fixed", [])
+
+
+def test_only_a_raised_minimum_or_a_new_upper_bound_is_a_must_mention_dependency():
+    """A lowered requirement and a new dependency without a cap are not breaking; a cap that was just added is."""
+    lines = [
+        "dependency changed: pandas >=2.1.4 -> >=3.0.0",
+        "dependency changed: seaborn >=2.0 -> >=2.0.0",
+        "dependency changed: networkx >=2.0 -> >=2.0.1",
+        "dependency changed: numpy >=2.0 -> >=1.26",
+        "dependency changed: scipy >=1.10 -> <2",
+        "dependency changed: rich >=13 -> >=13,<14",
+        "dependency changed: attrs >=22,<24 -> >=22,<25",
+        "dependency changed: pytest >=7,<9 -> >=7,<8",
+        "dependency changed: flask >=2,<=3 -> >=2,<3",
+        "dependency changed: jinja >=3,<3 -> >=3,<=3",
+        "dependency changed: click >=8,<9.0 -> >=8,<9",
+        "dependency added: pyparsing <3.3.0",
+        "dependency added: tqdm >=4",
+        "extra [nlp] changed: tqdm >=1 -> >=4",
+    ]
+    found = cp._dependency_requirements(lines)  # noqa: SLF001
+    assert [item.text.split(" (")[0] for item in found] == [
+        "Raised minimum: pandas >=2.1.4 -> >=3.0.0",
+        "Raised minimum: networkx >=2.0 -> >=2.0.1",  # a real increase; seaborn's 2.0 -> 2.0.0 is the same version
+        "New upper bound on a dependency: scipy <2",
+        "New upper bound on a dependency: rich >=13,<14",  # keeps its minimum, gains a cap
+        "New upper bound on a dependency: pytest >=7,<8",  # a cap that got stricter
+        "New upper bound on a dependency: flask >=2,<3",  # <=3 became <3: 3 itself is no longer allowed
+        "New upper bound on a dependency: pyparsing <3.3.0",
+    ]  # attrs only moved its cap up, jinja's <3 became <=3 and click's <9.0 is <9: no new restriction
+    cap = found[-1]
+    assert (cap.section, cap.terms, cap.same_item) == ("breaking_changes", ["pyparsing", "3.3.0"], True)
+    assert found[3].terms == ["rich", "14"]
+
+
+def test_extras_for_maintainers_are_not_must_mention_but_extras_for_users_are():
+    """The test and docs extras are not for users; every other new extra is named with its install name."""
+    lines = [
+        "optional extra added: test = pytest==9.2.0",
+        "optional extra added: docs = sphinx",
+        "optional extra added: umap = umap-learn>=0.5.5",
+    ]
+    found = cp._extra_requirements(lines, "data-science-utils")  # noqa: SLF001
+    assert [item.terms for item in found] == [["data-science-utils[umap]"]]
+
+
+def test_the_install_name_uses_hyphens_like_pip_does(tmp_path: Path):
+    """``pyproject.toml`` may spell the name with underscores or dots; users install it with hyphens."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"pyproject.toml": '[project]\nname = "Data_Science.Utils"\n', "lib/__init__.py": ""})
+    found = cp.must_mention(
+        tmp_path,
+        "HEAD",
+        "HEAD",
+        "lib",
+        cp.diff_api(cp.Api(), cp.Api()),
+        cp.Api(),
+        cp.Api(),
+        ["optional extra added: nlp = sentence-transformers"],
+        [],
+        [],
+        [],
+    )
+    assert [item.terms for item in found] == [["data-science-utils[nlp]"]]
+
+
+def test_blocking_and_advisory_jobs_are_found_in_every_workflow_line_shape(tmp_path: Path):
+    """Added workflows list the jobs after ``jobs:``; jobs added to a workflow that existed are one line each."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"README.md": "x\n"})
+    lines = [
+        "workflow added: Skills (.github/workflows/skills.yml); jobs: static: Static validation (blocking); "
+        "dedup: Dedup (advisory)",
+        "job added in Build: lint: Lint (non-blocking)",
+        "job added in Build: docs: Docs",
+        "matrix in Build: os: [ubuntu-latest] -> os: [ubuntu-latest, macos-latest]",
+    ]
+    (found,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    assert "Static validation (blocking); Dedup (advisory); Lint (non-blocking)" in found.text
+    assert found.terms == ["Static validation", "Dedup", "Lint", "blocking", "advisory"]  # every job by its name
+    assert found.same_item is True
+    docs_only = ["workflow added: Docs (.github/workflows/docs.yml); jobs: docs: Docs"]
+    assert cp._ci_requirement(tmp_path, "HEAD", docs_only) == []  # noqa: SLF001
+
+
+SKILLS_JOBS = ["workflow added: Skills (.github/workflows/s.yml); jobs: dedup: Dedup (advisory)"]
+REQUIREMENTS_SKILLS = (
+    "# Pinned dependencies for evaluating Agent Skills with NVIDIA SkillEvaluator\nskillevaluator[tier2]==0.9.0\n"
+)
+PINS = 'OLLAMA_LLM_MODEL="granite4.1:3b"\nOLLAMA_LLM_ALT_MODEL="phi4-mini:3.8b"\nOLLAMA_VERSION="v0.40.21"\n'
+
+
+def test_the_tools_behind_the_skills_checks_are_read_from_the_repository_files(tmp_path: Path):
+    """SkillEvaluator comes from requirements-skills.txt and the two judges from the Ollama pins."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(
+        tmp_path,
+        "Start",
+        {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS},
+    )
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert (ci.section, ci.same_item) == ("changed", True)
+    assert ci.terms == ["Dedup", "advisory", "SkillEvaluator", "granite", "phi"]
+    assert "Skills validation tools: the checks run with NVIDIA SkillEvaluator" in ci.text
+    assert "IBM granite4.1:3b (first judge) and Microsoft phi4-mini:3.8b (second judge)" in ci.text
+    assert ci.text.endswith("Name each job and say whether it is blocking or advisory")
+
+
+def test_a_model_of_an_unknown_family_is_named_by_its_tag_and_nothing_else_is_invented(tmp_path: Path):
+    """Without a vendor in the table the tag stands alone, and without the files there is no tools line."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {".github/tier2/pins.env": 'OLLAMA_LLM_MODEL="mymodel2:7b"\n'})
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory", "mymodel"]
+    assert "judged by the Ollama-served models mymodel2:7b (first judge)" in ci.text
+    assert "SkillEvaluator" not in ci.text
+    _commit(tmp_path, "Remove", {".github/tier2/pins.env": None})
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", SKILLS_JOBS)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory"]
+    assert "Skills validation tools" not in ci.text
+
+
+BUILD_LINES = [
+    "workflow added: Skills Tier 2 (PR) (.github/workflows/s.yml); jobs: dedup: Dedup (advisory)",
+    "job added in Build: skills-installer-windows: skills-installer-windows",
+    "job added in Build: docs: Docs",
+    'matrix in Build: os: [ ubuntu-latest ] / python-version: [ "3.10", "3.11", "3.12" ]'
+    ' -> os: [ ubuntu-latest ] / python-version: [ "3.11", "3.12", "3.13", "3.14" ] / os: [ macos-latest ]',
+]
+
+
+def test_the_test_matrix_and_operating_system_jobs_of_a_workflow_are_must_mentions(tmp_path: Path):
+    """New Python versions and a new Windows job are named, the versions that stay and the docs job are not."""
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
+    assert (ci.section, ci.same_item) == ("changed", True)
+    assert ci.terms == ["Dedup", "advisory", "Windows", "3.13", "3.14"]  # the Build terms in the order of the lines
+    assert "the test matrix of Build now covers Python 3.13, 3.14" in ci.text
+    assert "Build has a new Windows job (skills-installer-windows)" in ci.text
+    assert "Docs" not in ci.text
+
+
+def test_the_jobs_the_tools_and_the_build_change_are_one_fact_checked_in_one_item(tmp_path: Path):
+    """The CI item has to carry all three: job status, the tools behind the checks and the Build workflow change."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS})
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", BUILD_LINES)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory", "SkillEvaluator", "granite", "phi", "Windows", "3.13", "3.14"]
+    assert ci.same_item is True
+    order = [ci.text.index(part) for part in ("CI jobs and their status", "Skills validation tools", "CI test matrix")]
+    assert order == sorted(order)
+
+
+def test_a_build_change_is_a_must_mention_even_when_no_job_is_blocking_or_advisory(tmp_path: Path):
+    """New Python versions are reported without any labelled job; the tools of the skills checks stay out then."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "Start", {"requirements-skills.txt": REQUIREMENTS_SKILLS, ".github/tier2/pins.env": PINS})
+    lines = [BUILD_LINES[1], BUILD_LINES[3]]
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    assert ci.terms == ["Windows", "3.13", "3.14"]
+    assert ci.text.endswith("Say so in the CI item")
+    assert "SkillEvaluator" not in ci.text
+
+
+def test_there_is_no_build_fact_when_the_matrix_and_the_jobs_did_not_change(tmp_path: Path):
+    """An unchanged matrix and a job without an operating-system name add nothing next to the labelled jobs."""
+    lines = [
+        BUILD_LINES[0],
+        BUILD_LINES[2],
+        'matrix in Build: python-version: [ "3.12" ] -> python-version: [ "3.12" ]',
+    ]
+    (ci,) = cp._ci_requirement(tmp_path, "HEAD", lines)  # noqa: SLF001
+    assert ci.terms == ["Dedup", "advisory"]
+    assert cp._build_fact(lines) is None  # noqa: SLF001
+
+
+def test_a_parameter_inserted_before_a_positional_only_one_does_not_advise_a_keyword(tmp_path: Path):
+    """A positional-only parameter cannot be passed by keyword, so the advice is to check the arguments."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "Initial", {"pkg/__init__.py": "", "pkg/m.py": "def f(a, c=None, /):\n    return a\n"})
+    _git(repo, "tag", "1.0.0")
+    _commit(repo, "Insert b (#2)", {"pkg/m.py": "def f(a, b=0, c=None, /):\n    return a\n"})
+    analysis = cp.analyze(repo, "1.0.0", "HEAD", "pkg")
+    (shift,) = [item for item in analysis.requirements if "was inserted before" in item.text]
+    assert "which can only be passed by position" in shift.text
+    assert "pass the arguments by position in the new order" in shift.text
+    assert shift.text.count("by keyword") == 1  # only in "it cannot be passed by keyword"
+    assert shift.terms == ["c", "position"]
+
+
+def _change(title: str, relevance: str = "user") -> cp.Change:
+    return cp.Change("0" * 7, [20], title, "", [], {}, relevance, "library")
+
+
+def test_a_bug_fix_pull_request_that_names_an_existing_function_is_a_must_mention(analysis: cp.Analysis):
+    """The title says which public function was fixed; a function that is new in this release needs no extra line."""
+    changes = [
+        _change("Fix plot_b for empty input (#20)"),
+        _change("fix(metrics): accept lists in plot_a and tags"),
+        _change("Fix: handle nulls in plot_new"),  # new in this release: the Added item covers it
+        _change("Fix Pandas 3 compatibility"),  # no function named
+        _change("Fix plot_b in a test helper", relevance="noise"),
+        _change("Add plot_b option"),  # not a fix
+    ]
+    found = cp._fix_requirements(changes, analysis.api_diff, analysis.api_new)  # noqa: SLF001
+    assert [item.terms for item in found] == [["plot_b"], ["plot_a", "tags"]]
+    assert all(item.section is None and not item.same_item for item in found)
+    assert 'Bug-fix pull request "Fix plot_b for empty input"' in found[0].text
+    assert "#20" not in found[0].text
+
+
+def test_a_release_without_such_changes_has_no_must_mention_lines(release_repo: Path):
+    """Nothing to say is ``- none``, and the facts carry an empty list."""
+    quiet = cp.analyze(release_repo, "HEAD", "HEAD", "lib")
+    assert quiet.requirements == []
+    text, _ = cp.build_pack(quiet, budget_tokens=16000)
+    assert "MUST-MENTION FACTS" in text
+    assert "in its section)\n- none" in text
+    assert cp.facts_for_verification(quiet)["must_mention"] == []
+
+
+def test_the_facts_carry_the_requirements_for_the_checks(analysis: cp.Analysis):
+    """``facts.json`` holds the same requirements as plain data, with their terms."""
+    facts = json.loads(json.dumps(cp.facts_for_verification(analysis)))
+    assert [item["section"] for item in facts["must_mention"]] == [item.section for item in analysis.requirements]
+    assert all({"section", "text", "terms", "same_item"} == set(item) for item in facts["must_mention"])

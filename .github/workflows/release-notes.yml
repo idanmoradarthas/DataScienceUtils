@@ -1,37 +1,56 @@
-# Release chain, step 1 of the release process: draft the CHANGELOG section and the release title.
+# Release chain, step 1 of the release process: write the CHANGELOG section and the release title, then open a pull
+# request that carries them.
 #
 # The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
-#   1. Release - Draft release notes   (this one: a model served by Ollama writes the notes; nothing is published)
-#   2. ...                             (later: build and publish the packages)
+#   1. Release - Write the changelog and open its pull request   (this one)
+#   2. ...                                                       (later: the release page, the packages, the posts)
 #
-# The run prints the result to the log between "===== RELEASE (copy from here) =====" and "===== END =====" and puts it
-# in the job summary. Nothing is committed, tagged or published, and no secret is used: the job has read access only.
+# Two jobs, so that the part that runs a model never has write access:
+#   draft         Ollama and the model write the notes (read-only: contents: read, no secret). The result is printed to
+#                 the log between "===== RELEASE (copy from here) =====" and "===== END =====", put in the job summary
+#                 and uploaded as an artifact.
+#   changelog-pr  Needs only the artifact. It runs no model and nothing that the model wrote: release_files.py reads the
+#                 files as text and JSON, adds the section to CHANGELOG.md, writes the record of the release (tag, date
+#                 and release title) to .github/release/notes/<version>.json, pushes the branch release-notes/v<version>
+#                 and opens the pull request (a draft one when the checks of the draft found problems). It has the
+#                 write access that this needs (contents and pull-requests) and nothing else, and it uses the token of
+#                 the run, no other secret. It runs only on the default branch, and never force-pushes.
+#
+# What the next workflows read after the pull request is merged: the section of CHANGELOG.md is the text of the release
+# page and of the posts, and the record holds the tag (v<version>) and the release title:
+#     python .github/release/release_files.py show 1.10.0 --field title      (also: tag, date, body, section, json)
+#
+# Two things to know about pull requests that a workflow opens. GitHub must be allowed to open them: Settings, Actions,
+# General, "Allow GitHub Actions to create and approve pull requests". And GitHub does not start the checks of such a
+# pull request: close it and reopen it once, and they start.
 #
 # The runner is a GitHub-hosted ubuntu-latest machine (4 vCPUs, 16 GB RAM, no GPU for public repositories), so the model
-# runs on the CPU. The settings below follow the Ollama FAQ: flash attention, one request at a time (each parallel slot
+# runs on the CPU. The defaults of the inputs are the settings of the run that won the blind comparison of the models
+# for the 1.10.0 notes: Qwen3.8-27B (Unsloth GGUF, 2-bit UD-Q2_K_XL, about 10 GB), thinking off, a 32768-token window
+# with a 16-bit context memory, all the vCPUs, greedy decoding (temperature 0, seed 7, set in generate_changelog.py;
+# the model card recommends temperature 0.7 for chat, which would make the notes differ from run to run) and 240 minutes
+# for the job. That run took about 57 minutes for the draft; the repair request that follows it (only when the checks
+# find problems, and only when time is left) takes at most about as long again. The default model is not digest-pinned
+# (the pins in .github/tier2/pins.env are for the Tier 2 judges): the "Pull the model" step prints its local manifest
+# sha256 for the record. The comparison run saw b6f415da4b16bc4f3fb6b7e52b8a3c14122ef8007d9e4243ebad09b13e3e5179; a
+# different value later means that Unsloth uploaded a new file under the same tag.
+#
+# The server settings below follow the Ollama FAQ: flash attention, one request at a time (each parallel slot
 # multiplies the memory of the context window), one model loaded, and the context window set to what is asked for.
 # Ollama is installed by .github/tier2/install_ollama.sh, the same script and the same pinned version (pins.env) as the
 # Tier 2 skills workflow.
 
-name: "1. Release - Draft release notes (run first)"
-run-name: "Draft release notes with ${{ inputs.model }} (${{ inputs.mode }})"
+name: "1. Release - Write the changelog and open its pull request (run first)"
+run-name: "Changelog for the next release with ${{ inputs.model }}"
 
 on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Ollama model that writes the notes, for example granite4.1:3b or phi4-mini:3.8b"
+        description: "Ollama model that writes the notes (default: Qwen3.8-27B, the winner of the comparison; others: granite4.1:3b, phi4-mini:3.8b)"
         required: true
         type: string
-      mode:
-        description: "pack = the changes are attached, agent = the model explores the repository with tools, hybrid = both"
-        required: true
-        type: choice
-        options:
-          - hybrid
-          - pack
-          - agent
-        default: hybrid
+        default: "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
       num_ctx:
         description: "Context window in tokens (its memory grows with the size; use q8_0 or q4_0 below for 65536 and more)"
         required: true
@@ -58,26 +77,31 @@ on:
         type: string
         default: ""
       think:
-        description: "Thinking flag sent to the model (auto = not sent, for models without thinking support)"
+        description: "Thinking flag sent to the model (off = answer at once, on = think first, auto = not sent)"
         required: true
         type: choice
         options:
-          - auto
           - "off"
+          - auto
           - "on"
-        default: auto
+        default: "off"
+      repair:
+        description: "After the draft, ask the model once to rewrite the parts the checks found wrong (kept only when it helps)"
+        required: true
+        type: boolean
+        default: true
       max_answer_tokens:
         description: "Maximum tokens of the answer (thinking tokens count too)"
         required: true
         type: string
         default: "4096"
       pack_tokens:
-        description: "Size of the attached changes in tokens (empty = the default of the mode, up to about 31000 exist; the window still limits it)"
+        description: "Size of the attached changes in tokens (empty = 16000, up to about 31000 exist; the window still limits it)"
         required: false
         type: string
         default: ""
       time_limit_minutes:
-        description: "Time the whole job may take; the model request gets all but 30 minutes of it (GitHub allows 360 at most)"
+        description: "Time the whole job may take; the model requests together get all but 30 minutes of it (GitHub allows 360 at most)"
         required: true
         type: choice
         options:
@@ -92,7 +116,13 @@ on:
         required: false
         type: string
         default: ""
+      open_pull_request:
+        description: "After the draft, open the changelog pull request (only on the default branch; elsewhere the draft is only printed)"
+        required: true
+        type: boolean
+        default: true
 
+# Read access for every job; the pull request job asks for more by itself.
 permissions:
   contents: read
 
@@ -106,9 +136,13 @@ defaults:
 
 jobs:
   draft:
-    name: "Draft the notes with ${{ inputs.model }}"
+    name: "Draft the notes with ${{ inputs.model }} (read-only)"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}
+    # The name of the uploaded artifact: the pull request job reads it from here, so "Re-run failed jobs" finds the
+    # draft of the first attempt (the draft job is not run again then, and its output stays).
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
     env:
       OLLAMA_HOST: "127.0.0.1:11434"
       OLLAMA_NUM_PARALLEL: "1"
@@ -130,7 +164,7 @@ jobs:
           PACK_TOKENS: ${{ inputs.pack_tokens }}
         run: |
           fail() { echo "::error title=Invalid input::$1"; exit 1; }
-          [[ "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || fail "model must look like name:tag, for example granite4.1:3b"
+          [[ "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || fail "model must look like name:tag or hf.co/owner/repo:quant, for example granite4.1:3b"
           [[ -z "$BASE" || "$BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] || fail "base must be a tag or branch name, or empty"
           [[ -z "$THREADS" || "$THREADS" =~ ^[0-9]{1,3}$ ]] || fail "threads must be a number, or empty"
           [[ "$MAX_TOKENS" =~ ^[0-9]{3,6}$ ]] || fail "max_answer_tokens must be a number"
@@ -176,7 +210,7 @@ jobs:
       - name: Draft the release notes
         env:
           MODEL: ${{ inputs.model }}
-          MODE: ${{ inputs.mode }}
+          REPAIR: ${{ inputs.repair }}
           NUM_CTX: ${{ inputs.num_ctx }}
           MAX_TOKENS: ${{ inputs.max_answer_tokens }}
           THINK: ${{ inputs.think }}
@@ -188,7 +222,6 @@ jobs:
           args=(
             --repo .
             --model "$MODEL"
-            --mode "$MODE"
             --num-ctx "$NUM_CTX"
             --num-predict "$MAX_TOKENS"
             --num-thread "${THREADS:-$(nproc)}"
@@ -197,6 +230,7 @@ jobs:
             --out-dir release-notes-out
           )
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
+          if [ "$REPAIR" != "true" ]; then args+=(--no-repair); fi
           if [ -n "$PACK_TOKENS" ]; then args+=(--pack-tokens "$PACK_TOKENS"); fi
           python .github/release/generate_changelog.py "${args[@]}"
 
@@ -209,11 +243,109 @@ jobs:
             grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" release-notes-out/ollama-server.log | tail -n 60 || true
           fi
 
+      - name: Name the artifact
+        id: artifact
+        if: always()
+        run: echo "name=release-notes-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the notes and the run files
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.artifact.outputs.name }}
           path: release-notes-out/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Say what happens next
+        if: always()
+        env:
+          OPEN_PR: ${{ inputs.open_pull_request }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$OPEN_PR" != "true" ]; then
+            echo "The pull request step was switched off: the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "This run is on $GITHUB_REF, not on refs/heads/$DEFAULT_BRANCH: no pull request is opened, the draft is only printed and uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "If the draft is complete, the next job opens the changelog pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  changelog-pr:
+    name: "Open the changelog pull request"
+    needs: draft
+    # Only on the default branch: the files of the pull request come from this checkout, and a release is not made from
+    # another branch. Run from another branch to look at a draft only. (A comparison in an expression ignores the case
+    # of the letters, so the first step compares the whole ref again in the shell.)
+    if: ${{ inputs.open_pull_request && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check that this run is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error title=Not the default branch::This run is on $GITHUB_REF; the changelog pull request is opened only from refs/heads/$DEFAULT_BRANCH."
+            exit 1
+          fi
+
+      # The commit that was drafted, not the tip of the branch, which may have moved on.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.draft.outputs.artifact }}
+          path: release-notes-out
+
+      # Reads the files as text and JSON and writes CHANGELOG.md, the record of the release and the text of the pull
+      # request. Nothing from the model is run or put in a command line.
+      - name: Write the notes into the repository files
+        id: notes
+        run: |
+          python3 .github/release/release_files.py apply \
+            --notes-dir release-notes-out \
+            --pr-body-file "$RUNNER_TEMP/pr-body.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Push the branch and open the pull request
+        env:
+          VERSION: ${{ steps.notes.outputs.version }}
+          BRANCH: ${{ steps.notes.outputs.branch }}
+          PROBLEMS: ${{ steps.notes.outputs.problems }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" > /dev/null; then
+            echo "::error title=The branch exists::$BRANCH is already on GitHub. Close its pull request, delete the branch and run this workflow again."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add CHANGELOG.md ".github/release/notes/${VERSION}.json"
+          git commit -m "docs(changelog): release notes for $VERSION"
+          # The lease with an empty value means: push only if the branch is still absent on GitHub. A branch that
+          # appeared after the check above makes the push fail instead of receiving the release commit.
+          git push --force-with-lease="refs/heads/$BRANCH:" origin "$BRANCH"
+          args=(--base "$BASE_BRANCH" --head "$BRANCH" --title "docs(changelog): release notes for $VERSION" --body-file "$RUNNER_TEMP/pr-body.md")
+          if [ "$PROBLEMS" != "0" ]; then args+=(--draft); fi
+          if ! url=$(gh pr create "${args[@]}" 2> "$RUNNER_TEMP/gh-error.txt"); then
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            echo "::error title=No pull request::The branch $BRANCH is pushed. If the message above says that GitHub Actions is not permitted to create pull requests, turn on 'Allow GitHub Actions to create and approve pull requests' (Settings, Actions, General) and open the pull request from the branch."
+            exit 1
+          fi
+          echo "Pull request: $url"
+          {
+            echo "### Changelog pull request"
+            echo "$url"
+            echo
+            echo "GitHub does not start the checks of a pull request that a workflow opened: close it and reopen it once."
+          } >> "$GITHUB_STEP_SUMMARY"
