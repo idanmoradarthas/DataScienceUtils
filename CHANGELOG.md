@@ -24,13 +24,13 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **Append Tags Parameter Order**: In `append_tags_to_frame`, the new parameter `sparse` was inserted before `tokenizer`. Calls that passed `tokenizer` by position will break; users must now pass `tokenizer` by keyword. The `sparse` parameter controls whether the output matrix is sparse.
-- **Curve Plotting Parameters**: In `plot_precision_recall_curve_with_thresholds_annotations`, added parameters `plot_chance_level` to show a chance level line and `chance_level_kw` for its styling. In `plot_roc_curve_with_thresholds_annotations`, added `random_classifier_line_kw` to customize the random classifier line.
-- **Preprocess Plotting Parameters**: In `plot_features_interaction`, added `remove_na` to exclude rows with missing values and `show_ratios` to display ratios in categorical plots. In `visualize_feature`, added `first_day_of_week` for datetime heatmaps, `show_counts` to display bar values, and `order` to control category ordering.
+- **Tag Encoding**: `append_tags_to_frame` now builds its columns with the scikit-learn multi-label binarizer and has a new `sparse` parameter, which returns a DataFrame with sparse columns. `sparse` was inserted before `tokenizer`, so calls that passed `tokenizer` by position will break; pass `tokenizer` by keyword.
+- **Preprocess Plotting Parameters**: In `plot_features_interaction`, added `remove_na` to exclude rows with missing values and `show_ratios` to display ratios in categorical plots. In `visualize_feature`, datetime features are now drawn as a 2D heatmap of day of week by week instead of a line plot, and the new parameters are `first_day_of_week` to set the first day of the week, `show_counts` to display bar values, and `order` to control category ordering.
 - **CI and Skills Validation**: CI now includes Tier 1 static validation (blocking) and Tier 2 similarity (blocking) checks using NVIDIA SkillEvaluator. Tier 2 dedup is advisory, judged by Ollama models IBM granite4.1:3b and Microsoft phi4-mini:3.8b. The Build workflow added a Windows job `skills-installer-windows` and now tests Python 3.14.
 
 ### Fixed
 
+- **Precision-Recall Chance Level**: In `plot_precision_recall_curve_with_thresholds_annotations`, the parameter `add_random_classifier_line` is replaced by `plot_chance_level`, as in scikit-learn, and the new `chance_level_kw` styles the chance level line. In `plot_roc_curve_with_thresholds_annotations`, the new `random_classifier_line_kw` styles the random classifier line.
 - **Missing Features in Mutual Information**: Fixed `compute_mutual_information` to handle features that contain only missing values. Previously, it raised an IndexError; now it issues a UserWarning and ignores these features, returning a score of 0.0 for them.
 - **Learning Curve Label Shapes**: Fixed `plot_metric_growth_per_labeled_instances` to accept 1-D arrays, Series, DataFrames, and lists for labels, in addition to the previously supported shapes.
 
