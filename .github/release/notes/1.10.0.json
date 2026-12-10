@@ -1,0 +1,8 @@
+{
+  "version": "1.10.0",
+  "tag": "v1.10.0",
+  "date": "2026-12-10",
+  "title": "Error Analysis, REC Curves, Cluster Plots and Submodule Imports",
+  "previous_tag": "1.9.0",
+  "model": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
+}

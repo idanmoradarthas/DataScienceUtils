@@ -1,6 +1,39 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [1.10.0] - 2026-12-10
+
+### Breaking Changes
+
+- **Python Version Support**: Python 3.10 is no longer supported; the minimum version is now Python 3.11. Supported versions are 3.11, 3.12, 3.13, and 3.14.
+- **Dependency Version Changes**: The minimum version of `matplotlib` is raised from 3.8.4 to 3.11.2, and `pandas` from 2.1.4 to 3.0.0. A new upper bound is set on `pyparsing` to <3.3.0 for compatibility.
+- **Metrics Submodule Imports**: Five names no longer import from `ds_utils.metrics` and now raise ImportError. They moved to `ds_utils.metrics.confusion_matrix` (`plot_confusion_matrix`), `ds_utils.metrics.curves` (`plot_precision_recall_curve_with_thresholds_annotations`, `plot_roc_curve_with_thresholds_annotations`), `ds_utils.metrics.learning_curves` (`plot_metric_growth_per_labeled_instances`), and `ds_utils.metrics.probability_analysis` (`visualize_accuracy_grouped_by_probability`).
+- **Preprocess Submodule Imports**: Seven names no longer import from `ds_utils.preprocess` and now raise ImportError. They moved to `ds_utils.preprocess.statistics` (`compute_mutual_information`, `extract_statistics_dataframe_per_label`, `get_correlated_features`) and `ds_utils.preprocess.visualization` (`plot_correlation_dendrogram`, `plot_features_interaction`, `visualize_correlations`, `visualize_feature`).
+- **Unsupervised Submodule Imports**: Four names no longer import from `ds_utils.unsupervised` and now raise ImportError. They moved to `ds_utils.unsupervised.cluster_diagnostics` (`plot_cluster_cardinality`, `plot_cluster_magnitude`, `plot_magnitude_vs_cardinality`) and `ds_utils.unsupervised.cluster_number` (`plot_loss_vs_cluster_number`).
+
+### Added
+
+- **Error Analysis Tools**: Added `generate_error_analysis_report` and `plot_error_analysis_chart` to analyze prediction errors. The report groups predictions by feature values to compute error rates, while the chart visualizes errors relative to predicted probabilities for binary and multi-class classification.
+- **Regression Error Curves**: Added `plot_rec_curve_with_annotations` and `regression_auc_score` to evaluate regression models. These functions plot Regression Error Characteristic curves with AUC annotations and calculate the Area Over the Curve metric.
+- **Directional Time Series Metrics**: Added `directional_accuracy_score` and `directional_bias_score` to measure the accuracy and bias of directional predictions in time series data, with options to handle equal values and sample weights.
+- **Cluster Diagnostics and Projections**: Added `plot_silhouette_analysis`, `plot_silhouette_score_vs_cluster_number`, `plot_clusters`, and `plot_clusters_plotly` to visualize clustering results. These functions plot silhouette coefficients, silhouette scores against cluster counts, and 2D scatter plots of clusters using PCA, t-SNE, or UMAP.
+- **Pipeline Transformers**: Added `MultiLabelBinarizerTransformer` and `SentenceEmbeddingTransformer` to wrap scikit-learn and sentence-transformers models for use in pipelines. The sentence transformer supports configurable models, batch sizes, and embedding normalization.
+- **PCA Variance Plot**: Added `plot_pca_explained_variance` to plot the cumulative explained variance ratio of PCA components, with options for scaling and custom PCA parameters.
+- **Optional Install Extras**: Added optional install extras `data-science-utils[nlp]` for sentence-transformers and `data-science-utils[umap]` for umap-learn to support the new transformers and cluster projection features.
+- **Agent Skills and Installers**: Added six new Agent Skills: `ds-utils-metrics`, `ds-utils-preprocess`, `ds-utils-strings`, `ds-utils-transformers`, `ds-utils-unsupervised`, and `ds-utils-xai`. Included installer scripts `install.ps1` and `install.sh` to set up these skills for AI coding assistants.
+
+### Changed
+
+- **Append Tags Parameter Order**: In `append_tags_to_frame`, the new parameter `sparse` was inserted before `tokenizer`. Calls that passed `tokenizer` by position will break; users must now pass `tokenizer` by keyword. The `sparse` parameter controls whether the output matrix is sparse.
+- **Curve Plotting Parameters**: In `plot_precision_recall_curve_with_thresholds_annotations`, added parameters `plot_chance_level` to show a chance level line and `chance_level_kw` for its styling. In `plot_roc_curve_with_thresholds_annotations`, added `random_classifier_line_kw` to customize the random classifier line.
+- **Preprocess Plotting Parameters**: In `plot_features_interaction`, added `remove_na` to exclude rows with missing values and `show_ratios` to display ratios in categorical plots. In `visualize_feature`, added `first_day_of_week` for datetime heatmaps, `show_counts` to display bar values, and `order` to control category ordering.
+- **CI and Skills Validation**: CI now includes Tier 1 static validation (blocking) and Tier 2 similarity (blocking) checks using NVIDIA SkillEvaluator. Tier 2 dedup is advisory, judged by Ollama models IBM granite4.1:3b and Microsoft phi4-mini:3.8b. The Build workflow added a Windows job `skills-installer-windows` and now tests Python 3.14.
+
+### Fixed
+
+- **Missing Features in Mutual Information**: Fixed `compute_mutual_information` to handle features that contain only missing values. Previously, it raised an IndexError; now it issues a UserWarning and ignores these features, returning a score of 0.0 for them.
+- **Learning Curve Label Shapes**: Fixed `plot_metric_growth_per_labeled_instances` to accept 1-D arrays, Series, DataFrames, and lists for labels, in addition to the previously supported shapes.
+
 ## [1.9.0] - 2025-10-08
 
 ### Added
