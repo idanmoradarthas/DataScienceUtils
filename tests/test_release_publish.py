@@ -8,6 +8,7 @@ archive and one wheel of that version and nothing else.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -208,3 +209,101 @@ def test_the_check_dist_command_lists_the_files_and_refuses_a_version_that_pypro
     assert rp.main([*args, "--version", "1.9.0"]) == 2
     assert "pyproject.toml has the version 1.10.0, not 1.9.0" in capsys.readouterr().err
     assert rp.main([*args, "--version", "latest"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("section", "message"),
+    [
+        ("## [1.10.0] - 2026-12-05\n\n### Added\n", "no entry under '### Added'"),
+        ("## [1.10.0] - 2026-12-05\n\n### Added\n\n- **A**: Text.\n\n### Fixed\n", "no entry under '### Fixed'"),
+        (
+            "## [1.10.0] - 2026-12-05\n\n### Added\n\n### Fixed\n\n#### Detail\n",
+            "no entry under '### Added', '### Fixed'",
+        ),
+    ],
+)
+def test_a_subsection_without_an_entry_is_refused(tmp_path: Path, section: str, message: str):
+    """When the last entry of a subsection is removed its heading must go too, or the page shows an empty list."""
+    with pytest.raises(rf.ReleaseFilesError, match=message):
+        _plan(tmp_path, record=RECORD, section=section)
+
+
+def test_an_entry_can_be_any_line_that_is_not_a_heading():
+    """Bullets, nested bullets and plain paragraphs count; a heading of a deeper level is not an entry."""
+    assert (
+        rp.body_problem("### Added\n\n- **A**: one.\n  - nested\n\n### Fixed\n\nA plain paragraph.\n", "1.10.0") == ""
+    )
+    assert rp.body_problem(rf.release_body(SECTION), "1.10.0") == ""
+    assert "no entry under '### Fixed'" in rp.body_problem("### Added\n- x\n\n### Fixed\n#### Not an entry\n", "1.10.0")
+
+
+def _page(files: dict[str, str]) -> str:
+    """Return the JSON page of a release on PyPI (``/pypi/<name>/<version>/json``) with these files and digests."""
+    urls = [{"filename": name, "digests": {"md5": "x", "sha256": digest}} for name, digest in files.items()]
+    return json.dumps({"info": {"name": "data-science-utils", "version": "1.10.0"}, "urls": urls})
+
+
+def _built(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Write the two built files (and the hidden file of ``uv build``) and return the folder and their digests."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / GOOD[0]).write_bytes(b"sdist")
+    (dist / GOOD[1]).write_bytes(b"wheel")
+    (dist / ".gitignore").write_text("*", encoding="utf-8")
+    return dist, {GOOD[0]: hashlib.sha256(b"sdist").hexdigest(), GOOD[1]: hashlib.sha256(b"wheel").hexdigest()}
+
+
+def test_the_page_of_a_release_on_pypi_gives_the_digest_of_every_file():
+    """The digests are compared as lower case hex."""
+    assert rp.pypi_files(_page({GOOD[0]: "AB" * 32, GOOD[1]: "cd" * 32})) == {GOOD[0]: "ab" * 32, GOOD[1]: "cd" * 32}
+    assert rp.pypi_files(_page({})) == {}
+
+
+@pytest.mark.parametrize("answer", ["not json", "{}", "[]", '{"urls": [{"filename": "a"}]}', '{"urls": 3}'])
+def test_an_answer_that_is_not_the_page_of_a_release_is_refused(answer: str):
+    """An error page of a proxy or a changed format must stop the release, not pass for 'no file on PyPI'."""
+    with pytest.raises(rf.ReleaseFilesError, match="not the page of a release"):
+        rp.pypi_files(answer)
+
+
+def test_the_built_files_hold_the_digest_of_each_file_and_skip_hidden_files(tmp_path: Path):
+    """Only the files that are published are compared."""
+    dist, digests = _built(tmp_path)
+    assert rp.built_files(dist) == digests
+
+
+def test_files_that_pypi_holds_must_be_the_files_that_are_built_now(tmp_path: Path):
+    """PyPI never replaces a file: the same bytes are a repeated run, anything else is two packages of one version."""
+    _, digests = _built(tmp_path)
+    assert rp.uploaded_problems(digests, {}) == []  # nothing uploaded yet
+    assert rp.uploaded_problems(digests, {GOOD[0]: digests[GOOD[0]]}) == []  # the first upload stopped half way
+    assert rp.uploaded_problems(digests, digests) == []  # everything uploaded, the release page failed
+    changed = rp.uploaded_problems(digests, {**digests, GOOD[1]: "0" * 64})
+    assert len(changed) == 1
+    assert changed[0].startswith(f"PyPI holds another {GOOD[1]} (sha256 {'0' * 12})")
+    other = rp.uploaded_problems(digests, {"data_science_utils-1.10.0-py2-none-any.whl": "1" * 64})
+    assert other == ["PyPI holds data_science_utils-1.10.0-py2-none-any.whl, which this build does not make"]
+
+
+def test_the_check_uploaded_command_says_what_is_on_pypi_and_stops_on_a_different_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    """Exit 0 lists each file; a different file exits with 2 and one line on stderr."""
+    dist, digests = _built(tmp_path)
+    page = tmp_path / "pypi-release.json"
+    page.write_text(_page({GOOD[0]: digests[GOOD[0]]}), encoding="utf-8")
+    args = ["check-uploaded", "--dist-dir", str(dist), "--pypi-json", str(page)]
+    assert rp.main(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{name}: " + ("the same file is on PyPI" if name == GOOD[0] else "not on PyPI yet") for name in sorted(GOOD)
+    ]
+    page.write_text(_page({GOOD[1]: "0" * 64}), encoding="utf-8")
+    assert rp.main(args) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error: PyPI already holds files of this version that are not the files built now: ")
+    assert f"PyPI holds another {GOOD[1]}" in captured.err
+    assert len(captured.err.splitlines()) == 1
+    page.write_text("<html>Bad gateway</html>", encoding="utf-8")
+    assert rp.main(args) == 2
+    assert "not the page of a release" in capsys.readouterr().err

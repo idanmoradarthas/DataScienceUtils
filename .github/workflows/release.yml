@@ -14,8 +14,9 @@
 #   plan            Reads and checks the release (release_publish.py plan) and prints it in the job summary: the version,
 #                   the tag, the commit, the title and the text of the page. Nothing is published before this passes.
 #   build           uv build, then: exactly one sdist and one wheel of the version, twine check, and a smoke test that
-#                   installs the wheel into a clean environment and imports it. The files are uploaded as an artifact,
-#                   and the later jobs publish exactly these files.
+#                   installs the wheel into a clean environment and imports it, and a comparison with the files that
+#                   PyPI may already hold (release_publish.py check-uploaded). The files are uploaded as an artifact, and
+#                   the later jobs publish exactly these files.
 #   pypi            Uploads the files to PyPI with trusted publishing (OpenID Connect): no token, no password and no
 #                   secret exist for it. It runs in the environment "pypi" and is the only job with id-token: write.
 #   github-release  Creates the tag v<version> on the commit that was checked and the release page, with the title and
@@ -37,7 +38,9 @@
 #
 # A run with dry_run switched on does the first two jobs only: it checks, builds and smoke-tests, and publishes nothing.
 # If a run stops after the package reached PyPI (the release page failed), run it again: PyPI skips the files it
-# already has, and the release job creates the page. A release that already exists is never overwritten: the job stops.
+# already has, and the release job creates the page. The build job first compares the files that PyPI holds with the
+# files it built, byte for byte, and stops on any difference (a file on PyPI cannot be replaced, and the release page
+# must not show another package than the one on PyPI). A release that already exists is never overwritten.
 
 name: "2. Release - Publish to PyPI and create the release page (run after the changelog pull request is merged)"
 run-name: "Release ${{ github.ref_name }}${{ inputs.dry_run && ' (dry run)' || '' }}"
@@ -71,6 +74,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
+      title: ${{ steps.plan.outputs.title }}
       name: ${{ steps.plan.outputs.name }}
     steps:
       # A release is made from the default branch only. (A comparison in an expression ignores the case of the
@@ -101,11 +105,23 @@ jobs:
         env:
           TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" > /dev/null; then
-            echo "::error title=The tag exists::$TAG is already on GitHub, so this release was made. Nothing is published."
-            exit 1
-          fi
-          echo "The tag $TAG is free."
+          # The status of git ls-remote --exit-code: 0 the tag is there, 2 there is no such tag, anything else (128 for
+          # example) means that GitHub could not be asked, which is not the same as a free tag.
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" > /dev/null || status=$?
+          case "$status" in
+            0)
+              echo "::error title=The tag exists::$TAG is already on GitHub, so this release was made. Nothing is published."
+              exit 1
+              ;;
+            2)
+              echo "The tag $TAG is free."
+              ;;
+            *)
+              echo "::error title=The tag could not be checked::git ls-remote ended with status $status, so it is not known whether $TAG exists. Nothing is published."
+              exit 1
+              ;;
+          esac
 
       - name: Print the plan
         env:
@@ -175,6 +191,27 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # PyPI never replaces a file. When an earlier run uploaded these files and failed later, the files that PyPI
+      # holds must be the same bytes as the files built now: with a changed commit, PyPI would keep one package and
+      # the release page would show another. A version that PyPI does not know yet (404) is the normal case.
+      - name: Compare with the files that PyPI may already hold
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+        run: |
+          status="$(curl --silent --show-error --retry 3 --retry-delay 5 --output "$RUNNER_TEMP/pypi-release.json" --write-out '%{http_code}' "https://pypi.org/pypi/$NAME/$VERSION/json")"
+          case "$status" in
+            200)
+              python3 .github/release/release_publish.py check-uploaded --dist-dir dist --pypi-json "$RUNNER_TEMP/pypi-release.json"
+              ;;
+            404)
+              echo "PyPI holds no file of $NAME $VERSION yet."
+              ;;
+            *)
+              echo "::error title=PyPI did not answer::PyPI answered HTTP $status for $NAME $VERSION, so it is not known which files it holds. Nothing is published."
+              exit 1
+              ;;
+          esac
+
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ needs.plan.outputs.version }}
@@ -202,6 +239,7 @@ jobs:
           path: dist
 
       # skip-existing: a run that is repeated after a failure later on does not stop at the files PyPI already has.
+      # The build job compared those files with the files built in this run (same bytes), so nothing different is skipped.
       - name: Upload to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
@@ -220,6 +258,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
+      TITLE: ${{ needs.plan.outputs.title }}
     steps:
       # The commit that was checked, not the tip of the branch, which may have moved on.
       - uses: actions/checkout@v7
@@ -239,8 +278,7 @@ jobs:
             exit 1
           fi
           python3 .github/release/release_files.py show "$VERSION" --field body > "$RUNNER_TEMP/release-body.md"
-          title="$(python3 .github/release/release_files.py show "$VERSION" --field title)"
-          url="$(gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/release-body.md")"
+          url="$(gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$RUNNER_TEMP/release-body.md")"
           echo "Release page: $url"
           {
             echo "### Release page"

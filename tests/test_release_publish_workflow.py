@@ -10,9 +10,15 @@ option it passes exists in the scripts.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
+import textwrap
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
@@ -23,6 +29,9 @@ import release_publish as rp  # noqa: E402
 TEXT = WORKFLOW.read_text(encoding="utf-8")
 # The same text without the comment lines: what the runner executes, which the guards below look at.
 CODE = "\n".join(line for line in TEXT.splitlines() if not line.lstrip().startswith("#"))
+BASH = shutil.which("bash")
+# The step scripts are run with bash on Linux and macOS; on Windows the runner has no stable bash on the path.
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or BASH is None, reason="runs the step scripts with bash")
 
 
 def _job(name: str) -> str:
@@ -51,6 +60,34 @@ def _run_blocks() -> list[str]:
             body.append(follower)
         blocks.append("\n".join(body))
     return blocks
+
+
+def _declared_outputs(job: str) -> set[str]:
+    """Return the names under the ``outputs:`` of a job."""
+    found = re.search(r"^    outputs:\n((?:      .*\n)+)", job, re.MULTILINE)
+    return set(re.findall(r"^      (\w+):", found.group(1), re.MULTILINE)) if found else set()
+
+
+def _step_script(job_name: str, step_name: str) -> str:
+    """Return the shell script of one step of a job, without the indentation of the block."""
+    found = re.search(
+        rf"- name: {re.escape(step_name)}\n(?:        .*\n)*?        run: \|\n((?:          .*\n|\n)+)", _job(job_name)
+    )
+    assert found, step_name
+    return textwrap.dedent(found.group(1))
+
+
+def _run_script(script: str, stubs: str, env: dict[str, str]) -> tuple[int, str]:
+    """Run a step script with bash like the runner does (``-e -o pipefail``); ``stubs`` are shell functions."""
+    result = subprocess.run(  # noqa: S603
+        [BASH, "-e", "-o", "pipefail", "-c", f"{stubs}\n{script}"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **env},
+        check=False,
+        timeout=60,
+    )
+    return result.returncode, result.stdout
 
 
 def _permissions(job: str) -> list[str]:
@@ -185,7 +222,7 @@ def test_inputs_and_outputs_reach_the_shell_only_through_environment_variables()
 def test_the_options_the_workflow_passes_exist_in_the_scripts_and_the_outputs_it_reads_are_written():
     """Every option of ``release_publish.py`` and ``release_files.py`` that the workflow uses is accepted."""
     parser = rp.build_parser()._subparsers._group_actions[0].choices  # noqa: SLF001
-    for command in ("plan", "check-dist"):
+    for command in ("plan", "check-dist", "check-uploaded"):
         line = re.search(rf"release_publish\.py {command}((?:[^\n]*\\\n)*[^\n]*)", CODE)  # with its continuation lines
         assert line
         text = line.group(1)
@@ -207,3 +244,67 @@ def test_the_dry_run_stops_after_the_build_and_the_pypi_url_uses_the_name_and_ve
     assert "inputs.dry_run" in TEXT
     assert TEXT.count("if: ${{ !inputs.dry_run }}") == 2
     assert "url: https://pypi.org/project/${{ needs.plan.outputs.name }}/${{ needs.plan.outputs.version }}/" in TEXT
+
+
+def test_the_release_page_gets_the_title_that_the_plan_showed_and_every_output_that_is_read_is_declared():
+    """A title with a line break cannot reach ``gh release create``: the job takes the one-line title of the plan."""
+    job = _job("github-release")
+    assert "TITLE: ${{ needs.plan.outputs.title }}" in job
+    assert '--title "$TITLE"' in job
+    assert "--field title" not in CODE
+    declared = _declared_outputs(_job("plan"))
+    assert declared == {"version", "tag", "title", "name"}
+    assert set(re.findall(r"needs\.plan\.outputs\.(\w+)", CODE)) <= declared
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("git_status", "exit_code", "text"),
+    [(0, 1, "The tag exists"), (2, 0, "is free"), (128, 1, "could not be checked"), (1, 1, "could not be checked")],
+)
+def test_the_tag_check_goes_on_only_when_git_says_that_there_is_no_such_tag(git_status: int, exit_code: int, text: str):
+    """``git ls-remote --exit-code`` ends with 2 for a missing tag and with 128 when GitHub cannot be asked."""
+    script = _step_script("plan", "Check that the tag and the release do not exist yet")
+    env = {"GIT_STATUS": str(git_status), "TAG": "v1.10.0", "GITHUB_REPOSITORY": "owner/repo"}
+    code, out = _run_script(script, 'git() { return "$GIT_STATUS"; }', env)
+    assert code == exit_code, out
+    assert text in out
+
+
+def test_the_build_job_compares_with_pypi_after_the_smoke_test_and_before_the_files_are_uploaded():
+    """A run that is repeated may only skip files that PyPI holds with the same bytes; ``skip-existing`` stays."""
+    job = _job("build")
+    assert 'release_publish.py check-uploaded --dist-dir dist --pypi-json "$RUNNER_TEMP/pypi-release.json"' in job
+    assert '"https://pypi.org/pypi/$NAME/$VERSION/json"' in job
+    assert "NAME: ${{ needs.plan.outputs.name }}" in job
+    assert job.index("Smoke test") < job.index("Compare with the files that PyPI") < job.index("upload-artifact")
+    assert "skip-existing: true" in _job("pypi")
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("http", "check", "exit_code", "text"),
+    [
+        ("404", 0, 0, "PyPI holds no file of data-science-utils 1.10.0 yet"),
+        ("200", 0, 0, ""),
+        ("200", 2, 2, ""),
+        ("500", 0, 1, "PyPI did not answer"),
+        ("000", 0, 1, "PyPI did not answer"),
+    ],
+)
+def test_the_comparison_goes_on_for_404_asks_the_script_for_200_and_stops_for_any_other_answer(
+    tmp_path: Path, http: str, check: int, exit_code: int, text: str
+):
+    """The HTTP status of PyPI decides: 404 no file yet, 200 the script compares the digests, anything else stops."""
+    script = _step_script("build", "Compare with the files that PyPI may already hold")
+    stubs = 'curl() { printf "%s" "$HTTP"; }\npython3() { return "$CHECK"; }'
+    env = {
+        "HTTP": http,
+        "CHECK": str(check),
+        "NAME": "data-science-utils",
+        "VERSION": "1.10.0",
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    code, out = _run_script(script, stubs, env)
+    assert code == exit_code, out
+    assert text in out
