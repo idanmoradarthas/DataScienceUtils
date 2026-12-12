@@ -1,0 +1,248 @@
+# Release chain, step 2 of the release process: build the package, publish it to PyPI and create the release page.
+#
+# The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
+#   1. Release - Write the changelog and open its pull request   (release-notes.yml)
+#   2. Release - Publish to PyPI and create the release page      (this one; run it after the pull request of 1 is merged)
+#   3. ...                                                         (later: the conda packages, the posts)
+#
+# Everything it publishes comes from files that are already on the default branch: the version of pyproject.toml, the
+# section of CHANGELOG.md (the text of the release page) and the record .github/release/notes/<version>.json (the tag
+# and the release title) that the merged changelog pull request left. No model runs here and nothing is written by a
+# model. The version in pyproject.toml must be a final one (X.Y.Z) and the tag v<version> must not exist yet.
+#
+# Four jobs, each with only the access it needs:
+#   plan            Reads and checks the release (release_publish.py plan) and prints it in the job summary: the version,
+#                   the tag, the commit, the title and the text of the page. Nothing is published before this passes.
+#   build           uv build, then: exactly one sdist and one wheel of the version, twine check, and a smoke test that
+#                   installs the wheel into a clean environment and imports it. The files are uploaded as an artifact,
+#                   and the later jobs publish exactly these files.
+#   pypi            Uploads the files to PyPI with trusted publishing (OpenID Connect): no token, no password and no
+#                   secret exist for it. It runs in the environment "pypi" and is the only job with id-token: write.
+#   github-release  Creates the tag v<version> on the commit that was checked and the release page, with the title and
+#                   the text from the files, and attaches the two files. It runs only after PyPI accepted the package,
+#                   and it is the only job with contents: write.
+#
+# SETUP (already done; it is listed because this file must stay in step with it)
+#   PyPI trusted publisher of the project data-science-utils (Manage, Publishing):
+#        Owner: idanmoradarthas      Repository name: DataScienceUtils
+#        Workflow name: release.yml      Environment name: pypi
+#   PyPI accepts an upload only from exactly this workflow file name and this environment name, so renaming this file
+#   or the environment means changing the publisher on PyPI first (or at the same time).
+#   GitHub environment "pypi" (Settings, Environments): a required reviewer and the default branch only. The "pypi"
+#   job therefore waits for an approval, which is the moment to read the plan and to look at the checks of the commit
+#   (a link is in the job summary).
+#   Still to do after the first successful publish by this workflow: delete the old PyPI API token and the .pypirc /
+#   UV_PUBLISH_TOKEN on the maintainer's computer. This workflow does not use them, and a token that is not needed
+#   should not exist.
+#
+# A run with dry_run switched on does the first two jobs only: it checks, builds and smoke-tests, and publishes nothing.
+# If a run stops after the package reached PyPI (the release page failed), run it again: PyPI skips the files it
+# already has, and the release job creates the page. A release that already exists is never overwritten: the job stops.
+
+name: "2. Release - Publish to PyPI and create the release page (run after the changelog pull request is merged)"
+run-name: "Release ${{ github.ref_name }}${{ inputs.dry_run && ' (dry run)' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: check, build and smoke-test the package, publish nothing"
+        required: true
+        type: boolean
+        default: false
+
+# Read access for every job; the jobs that publish ask for more by themselves.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: "Check the release"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      name: ${{ steps.plan.outputs.name }}
+    steps:
+      # A release is made from the default branch only. (A comparison in an expression ignores the case of the
+      # letters, so the whole ref is compared in the shell.)
+      - name: Check that this run is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error title=Not the default branch::This run is on $GITHUB_REF; a release is made only from refs/heads/$DEFAULT_BRANCH."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read and check the release
+        id: plan
+        run: |
+          python3 .github/release/release_publish.py plan \
+            --body-file "$RUNNER_TEMP/release-body.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Check that the tag and the release do not exist yet
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" > /dev/null; then
+            echo "::error title=The tag exists::$TAG is already on GitHub, so this release was made. Nothing is published."
+            exit 1
+          fi
+          echo "The tag $TAG is free."
+
+      - name: Print the plan
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          TITLE: ${{ steps.plan.outputs.title }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo "### Release to publish"
+            echo
+            echo "- Version: \`$VERSION\`, tag: \`$TAG\`"
+            echo "- Commit: \`$GITHUB_SHA\` ([its checks](https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA/checks))"
+            echo "- Release title: $TITLE"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- **Dry run: nothing is published.**"
+            else
+              echo "- Published to: PyPI (job \`pypi\`, waits for approval when the environment has reviewers), then the release page"
+            fi
+            echo
+            echo "<details><summary>Text of the release page</summary>"
+            echo
+            cat "$RUNNER_TEMP/release-body.md"
+            echo
+            echo "</details>"
+          } | tee -a "$GITHUB_STEP_SUMMARY" > /dev/null
+          echo "Plan: $TAG ($VERSION) from $GITHUB_SHA, title: $TITLE"
+
+  build:
+    name: "Build and test the package"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Build the source archive and the wheel
+        run: |
+          uv build --out-dir dist
+          rm -f dist/.gitignore
+          python3 .github/release/release_publish.py check-dist --version "$VERSION" --dist-dir dist
+          uvx twine check --strict dist/*
+
+      # The wheel is installed into a clean environment, away from the checkout, and imported: a package that builds
+      # but does not import is found here, before an upload that cannot be taken back.
+      - name: Smoke test the wheel
+        run: |
+          cd "$RUNNER_TEMP"
+          uv run --no-project --isolated --python 3.13 --with "$GITHUB_WORKSPACE"/dist/*.whl \
+            python -c "import ds_utils, importlib.metadata as m; assert 'site-packages' in ds_utils.__file__, ds_utils.__file__; print('ds_utils', m.version('data-science-utils'), 'from', ds_utils.__file__)"
+
+      - name: Checksums of the files
+        run: |
+          {
+            echo "### Files to publish"
+            echo '```'
+            (cd dist && sha256sum -- *)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ needs.plan.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  pypi:
+    name: "Publish to PyPI"
+    needs: [plan, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Trusted publishing: PyPI trusts this workflow file and this environment, so the job needs no token or password.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/${{ needs.plan.outputs.name }}/${{ needs.plan.outputs.version }}/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ needs.plan.outputs.version }}
+          path: dist
+
+      # skip-existing: a run that is repeated after a failure later on does not stop at the files PyPI already has.
+      - name: Upload to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
+  github-release:
+    name: "Create the release page"
+    needs: [plan, build, pypi]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      # The commit that was checked, not the tip of the branch, which may have moved on.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ needs.plan.outputs.version }}
+          path: dist
+
+      - name: Create the tag and the release page
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error title=The release exists::The release $TAG is already on GitHub. It is not overwritten."
+            exit 1
+          fi
+          python3 .github/release/release_files.py show "$VERSION" --field body > "$RUNNER_TEMP/release-body.md"
+          title="$(python3 .github/release/release_files.py show "$VERSION" --field title)"
+          url="$(gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/release-body.md")"
+          echo "Release page: $url"
+          {
+            echo "### Release page"
+            echo "$url"
+          } >> "$GITHUB_STEP_SUMMARY"

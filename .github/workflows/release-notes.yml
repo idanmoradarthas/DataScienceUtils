@@ -3,7 +3,8 @@
 #
 # The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
 #   1. Release - Write the changelog and open its pull request   (this one)
-#   2. ...                                                       (later: the release page, the packages, the posts)
+#   2. Release - Publish to PyPI and create the release page      (release.yml; run it after this pull request is merged)
+#   3. ...                                                       (later: the conda packages, the posts)
 #
 # Two jobs, so that the part that runs a model never has write access:
 #   draft         Ollama and the model write the notes (read-only: contents: read, no secret). The result is printed to
