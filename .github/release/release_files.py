@@ -190,7 +190,7 @@ def apply_notes(notes_dir: Path, changelog_path: Path, records_dir: Path) -> tup
     return record, str(report.get("model", "an Ollama model")), failed
 
 
-def _write_outputs(path: Path | None, values: dict[str, str]) -> None:
+def write_outputs(path: Path | None, values: dict[str, str]) -> None:
     """Print ``name=value`` lines and append them to the GitHub Actions output file; every value is one line."""
     lines = [f"{name}={' '.join(value.split())}" for name, value in values.items()]
     sys.stdout.write("\n".join(lines) + "\n")
@@ -203,7 +203,7 @@ def _apply(args: argparse.Namespace) -> int:
     record, model, failed = apply_notes(args.notes_dir, args.changelog, args.records_dir)
     if args.pr_body_file:
         args.pr_body_file.write_text(pull_request_body(record, failed, model), encoding="utf-8")
-    _write_outputs(
+    write_outputs(
         args.github_output,
         {
             "version": record["version"],
