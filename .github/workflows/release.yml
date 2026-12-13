@@ -3,7 +3,8 @@
 # The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
 #   1. Release - Write the changelog and open its pull request   (release-notes.yml)
 #   2. Release - Publish to PyPI and create the release page      (this one; run it after the pull request of 1 is merged)
-#   3. ...                                                         (later: the conda packages, the posts)
+#   3. Release - Publish the conda packages to Anaconda.org       (release-conda.yml; run it after this one)
+#   4. ...                                                         (later: the posts)
 #
 # Everything it publishes comes from files that are already on the default branch: the version of pyproject.toml, the
 # section of CHANGELOG.md (the text of the release page) and the record .github/release/notes/<version>.json (the tag
@@ -32,9 +33,6 @@
 #   GitHub environment "pypi" (Settings, Environments): a required reviewer and the default branch only. The "pypi"
 #   job therefore waits for an approval, which is the moment to read the plan and to look at the checks of the commit
 #   (a link is in the job summary).
-#   Still to do after the first successful publish by this workflow: delete the old PyPI API token and the .pypirc /
-#   UV_PUBLISH_TOKEN on the maintainer's computer. This workflow does not use them, and a token that is not needed
-#   should not exist.
 #
 # A run with dry_run switched on does the first two jobs only: it checks, builds and smoke-tests, and publishes nothing.
 # If a run stops after the package reached PyPI (the release page failed), run it again: PyPI skips the files it
@@ -260,11 +258,13 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       TITLE: ${{ needs.plan.outputs.title }}
     steps:
-      # The commit that was checked, not the tip of the branch, which may have moved on.
+      # The commit that was checked, not the tip of the branch, which may have moved on. The checkout does not keep
+      # the token: gh uses GH_TOKEN, and nothing here runs git against GitHub.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
+          persist-credentials: false
 
       - uses: actions/download-artifact@v8
         with:

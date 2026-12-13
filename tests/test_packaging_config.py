@@ -1,13 +1,12 @@
-"""Consistency checks between pyproject.toml, the conda recipe, the deploy scripts and the CI matrix.
+"""Consistency checks between pyproject.toml, the conda recipe and the CI matrix.
 
 pyproject.toml is the single source of truth for the version, the supported Python versions and the runtime
-dependencies. These tests fail when the conda recipe or the deploy scripts drift away from it.
+dependencies. These tests fail when the conda recipe drifts away from it. (The conda release workflow reads the
+Python versions to build from the classifiers itself; its own tests are in test_conda_publish.py.)
 """
 
 import importlib.util
 import re
-import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -19,8 +18,6 @@ import ds_utils
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 META_YAML = (REPO_ROOT / "data-science-utils" / "meta.yaml").read_text(encoding="utf-8")
-DEPLOY_SH = (REPO_ROOT / "deploy-conda.sh").read_text(encoding="utf-8")
-DEPLOY_BAT = (REPO_ROOT / "deploy-conda.bat").read_text(encoding="utf-8")
 TEST_WORKFLOW = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
 
 
@@ -96,7 +93,7 @@ def test_conda_recipe_run_python_constraint_matches_requires_python():
 
 
 def test_conda_recipe_host_python_is_unconstrained_so_conda_build_inserts_the_variant():
-    """conda-build only inserts the --python variant (deploy-conda.sh) for a bare 'python' host requirement.
+    """conda-build only inserts the --python variant (the conda release workflow) for a bare 'python' host requirement.
 
     A constraint such as 'python >=3.11' disables that substitution, so a '--python 3.11' build would be
     solved against the newest Python and produce a package that does not match its py311 build string.
@@ -142,44 +139,9 @@ def test_docs_version_falls_back_to_pyproject_when_the_package_is_not_installed(
     assert conf.get_version() == PYPROJECT["project"]["version"]
 
 
-def test_deploy_scripts_build_for_the_classifier_python_versions():
-    """deploy-conda.sh and deploy-conda.bat must build exactly the Python versions listed in the classifiers."""
-    expected = _classifier_python_versions()
-
-    sh_match = re.search(r'^PYTHON_VERSIONS="([^"]+)"', DEPLOY_SH, re.MULTILINE)
-    assert sh_match, "PYTHON_VERSIONS not defined in deploy-conda.sh"
-    assert sh_match.group(1).split() == expected
-
-    bat_versions = re.search(r'^set "PYTHON_VERSIONS=([^"]+)"', DEPLOY_BAT, re.MULTILINE)
-    bat_tags = re.search(r'^set "PYTHON_TAGS=([^"]+)"', DEPLOY_BAT, re.MULTILINE)
-    assert bat_versions, "PYTHON_VERSIONS not defined in deploy-conda.bat"
-    assert bat_tags, "PYTHON_TAGS not defined in deploy-conda.bat"
-    assert bat_versions.group(1).split() == expected
-    assert bat_tags.group(1).split() == [v.replace(".", "") for v in expected]
-
-
 def test_ci_test_matrix_covers_the_classifier_python_versions():
     """The first python-version matrix of the test workflow must be the list of classifier Python versions."""
     match = re.search(r"python-version:\s*\[([^\]]+)\]", TEST_WORKFLOW)
     assert match, "python-version matrix not found in .github/workflows/test.yml"
     matrix = [value.strip().strip("\"'") for value in match.group(1).split(",")]
     assert matrix == _classifier_python_versions()
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None,
-    reason="deploy-conda.sh is executed by bash inside the Linux conda container",
-)
-def test_deploy_conda_sh_reads_the_version_from_pyproject():
-    """The version extraction command of deploy-conda.sh returns the version of pyproject.toml."""
-    match = re.search(r"^version=\$\((.+)\)$", DEPLOY_SH, re.MULTILINE)
-    assert match, "version extraction line not found in deploy-conda.sh"
-    result = subprocess.run(
-        ["bash", "-c", match.group(1)],
-        cwd=REPO_ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=True,
-    )
-    assert result.stdout.strip() == PYPROJECT["project"]["version"]
