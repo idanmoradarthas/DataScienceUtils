@@ -29,7 +29,7 @@
 #            every planned build was downloaded, installs the client (a pinned version) and uploads the files.
 #   verify   Asks the channel (the public repodata of every platform, with no token) whether it lists every uploaded
 #            file of every planned Python version (conda_publish.py check-channel), and waits for the channel to
-#            catch up.
+#            catch up (10 attempts, 12 minutes at the most).
 #
 # SETUP (already done; it is listed because this file must stay in step with it)
 #   GitHub environment "anaconda" (Settings, Environments): a required reviewer and the default branch only, and the
@@ -385,17 +385,24 @@ jobs:
         run: |
           # The channel serves the repodata of each platform some time after an upload, so a missing file is asked
           # again; any other problem ends the same way after the last attempt.
+          # The whole check has a budget of 12 minutes (the job has 20): no download starts and no pause is made after it
+          # is used up, and every download is bounded, so the check always ends with its own message, whatever the
+          # server does. The attempts are the retry, so curl does not retry on its own.
           repodata="$RUNNER_TEMP/repodata"
+          deadline=$((SECONDS + 720))
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             rm -rf "$repodata"
             mkdir -p "$repodata"
             fetched=true
             for folder in packages/*/; do
               platform="$(basename "$folder")"
-              # Every transfer has a deadline (a server that stalls must not use up the time of the job), and the first
-              # one that fails ends the attempt: the next attempt starts again after the pause.
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                fetched=false
+                break
+              fi
+              # The first download that fails ends the attempt: the next one starts again after the pause.
               if ! curl --fail --silent --show-error --location \
-                --connect-timeout 10 --max-time 30 --retry 1 --retry-delay 2 \
+                --connect-timeout 10 --max-time 30 \
                 --output "$repodata/$platform.json" \
                 "https://conda.anaconda.org/$ANACONDA_USER/$platform/repodata.json"; then
                 fetched=false
@@ -409,7 +416,10 @@ jobs:
               exit 0
             fi
             echo "Attempt $attempt of 10: the channel does not list every file yet."
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              break
+            fi
             sleep 30
           done
-          echo "::error title=The channel does not list the packages::After 10 attempts the repodata of https://anaconda.org/$ANACONDA_USER does not list every uploaded package. Run this workflow again: the upload skips what is there, and this check runs again."
+          echo "::error title=The channel does not list the packages::Gave up after attempt $attempt of 10 (the check stops after 12 minutes at most). The repodata of https://anaconda.org/$ANACONDA_USER does not list every uploaded package. Run this workflow again: the upload skips what is there, and this check runs again."
           exit 1

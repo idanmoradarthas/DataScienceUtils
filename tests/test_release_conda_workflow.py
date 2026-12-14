@@ -673,11 +673,16 @@ def test_the_upload_step_stops_when_listing_the_packages_fails_after_it_printed_
     assert "Uploading" not in out
 
 
+# The stubs advance the clock of the shell (SECONDS) like the real commands do: a pause by its length and a download by
+# CURL_COST seconds, and they note the time at which each of them starts (TIME_LOG), so that the tests can see how long
+# a check that is slow takes without waiting for it.
 VERIFY_STUBS = """\
-sleep() { echo "sleep $1" >> "$LOG"; }
+sleep() { echo "sleep $1" >> "$LOG"; echo "sleep $SECONDS" >> "${TIME_LOG:-/dev/null}"; SECONDS=$((SECONDS + $1)); }
 curl() {
   local out=""
   echo "curl $*" >> "$CURL_LOG"
+  echo "curl $SECONDS" >> "${TIME_LOG:-/dev/null}"
+  SECONDS=$((SECONDS + ${CURL_COST:-0}))
   while [ $# -gt 0 ]; do
     if [ "$1" = "--output" ]; then out="$2"; fi
     shift
@@ -693,9 +698,9 @@ python3() {
 """
 
 
-def _verify_env(tmp_path: Path, **values: str) -> dict[str, str]:
-    (tmp_path / "packages" / "linux-64").mkdir(parents=True)
-    (tmp_path / "packages" / "win-64").mkdir(parents=True)
+def _verify_env(tmp_path: Path, platforms: tuple[str, ...] = ("linux-64", "win-64"), **values: str) -> dict[str, str]:
+    for platform in platforms:
+        (tmp_path / "packages" / platform).mkdir(parents=True)
     return {
         "RUNNER_TEMP": str(tmp_path / "runner"),
         "ANACONDA_USER": "idanmorad",
@@ -744,8 +749,49 @@ def test_every_download_of_the_channel_check_has_a_deadline_and_a_failed_one_end
     calls = (tmp_path / "curl.txt").read_text(encoding="utf-8").splitlines()
     assert len(calls) == 10  # one failed fetch for each of the ten attempts, not one for each platform folder
     for call in calls:
-        assert "--connect-timeout 10 --max-time 30 --retry 1" in call
+        assert "--connect-timeout 10 --max-time 30 " in call
+        assert "--retry" not in call  # the attempts of the loop are the retry; curl on its own would add to the time
     assert not (tmp_path / "py.txt").exists()  # the script is not run on repodata that was not fetched
+
+
+def _times(path: Path, kind: str) -> list[int]:
+    """Return the second at which each ``kind`` ("curl" or "sleep") of the verify step started."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    return [int(line.split()[1]) for line in lines if line.startswith(f"{kind} ")]
+
+
+@needs_bash
+@pytest.mark.parametrize("cost", [0, 15, 29])
+def test_the_channel_check_stops_when_the_downloads_are_slow_and_ends_with_its_own_message(tmp_path: Path, cost: int):
+    """Slow downloads that succeed, one after the other, must not run into the 20 minutes of the job (CodeRabbit)."""
+    platforms = tuple(f"platform-{number}" for number in range(13))
+    env = _verify_env(
+        tmp_path, platforms, SUCCEEDS_AT="9999", CURL_COST=str(cost), TIME_LOG=str(tmp_path / "times.txt")
+    )
+    (tmp_path / "runner").mkdir()
+    code, out = _run_script(
+        _step_script("verify", "Check that the channel lists every uploaded file"), VERIFY_STUBS, env, tmp_path
+    )
+    assert code == 1, out
+    assert "does not list every uploaded package. Run this workflow again" in out
+    starts = _times(tmp_path / "times.txt", "curl") + _times(tmp_path / "times.txt", "sleep")
+    # nothing starts after the budget of 12 minutes, so the end is at most that plus one download and one pause:
+    # 720 + 30 + 30 seconds, far below the 20 minutes of the job
+    assert max(starts) < 720
+    assert max(starts) + 30 <= 720 + 30
+    if cost >= 15:  # the attempts did not all fit: the check gave up before attempt 10
+        assert "Attempt 10 of 10" not in out
+        assert len(_times(tmp_path / "times.txt", "sleep")) < 10
+
+
+def test_the_budget_of_the_channel_check_leaves_time_in_the_job_for_the_last_download_the_pause_and_the_message():
+    """The budget plus one download (30 s) and one pause (30 s) must stay well below the timeout of the job."""
+    job = _job("verify")
+    budget = int(re.search(r"deadline=\$\(\(SECONDS \+ (\d+)\)\)", job).group(1))
+    minutes = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
+    assert budget + 30 + 30 + 5 * 60 <= minutes * 60  # at least five minutes for the checkout, the download and the end
+    assert "--max-time 30" in job
+    assert "sleep 30" in job
 
 
 @needs_bash
