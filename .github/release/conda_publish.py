@@ -10,13 +10,15 @@ it. Nothing here calls the network, a model or a package index, and nothing here
 versions of its classifiers (one build for each). ``check-packages`` looks at the folder of one build: for every
 platform exactly one package of the version and of that Python version, and what the package says about itself
 (``info/index.json``) must agree with its file name and its folder. ``check-channel`` compares the uploaded files with
-the repodata that the channel serves for each platform (saved to files by the workflow).
+the repodata that the channel serves for each platform (saved to files by the workflow), and every Python
+version that the plan named must have been built, so a build that is missing is a problem and not a gap.
 
     python .github/release/conda_publish.py version --github-output "$GITHUB_OUTPUT"
     python .github/release/conda_publish.py plan --source release-source --version 1.10.0 \
         --github-output "$GITHUB_OUTPUT"
     python .github/release/conda_publish.py check-packages --python 3.14 --package data-science-utils --version 1.10.0
-    python .github/release/conda_publish.py check-channel --packages-dir packages --repodata-dir repodata
+    python .github/release/conda_publish.py check-channel --packages-dir packages --repodata-dir repodata \
+        --python-versions '["3.11","3.12","3.13","3.14"]'
 """
 
 from __future__ import annotations
@@ -104,6 +106,13 @@ def python_tag(python: str) -> str:
     return "py" + python.replace(".", "")
 
 
+def python_requirement(python: str) -> str:
+    """Return the dependency that conda-build writes for a build of one Python version (``python >=3.14,<3.15.0a0``)."""
+    python_tag(python)  # the version must look like 3.14
+    major, minor = python.split(".")
+    return f"python >={python},<{major}.{int(minor) + 1}.0a0"
+
+
 def platform_folders(packages_dir: Path) -> dict[str, list[Path]]:
     """Return ``{platform: package files}`` for the folders of ``packages_dir`` that hold ``.tar.bz2`` packages."""
     if not packages_dir.is_dir():
@@ -125,6 +134,11 @@ def _index_problems(path: Path, platform: str, package: str, version: str, pytho
             index = json.load(member)
     except (tarfile.TarError, KeyError, ValueError, OSError, EOFError) as error:
         return [f"{platform}/{path.name} is not a readable conda package ({error!r})"]
+    if not isinstance(index, dict):
+        return [f"{platform}/{path.name} is not a conda package: info/index.json is not a JSON object"]
+    raw_depends = index.get("depends", [])
+    if not isinstance(raw_depends, list):
+        return [f"{platform}/{path.name} is not a conda package: depends in info/index.json is not a list"]
     problems = []
     wanted = {"name": package, "version": version, "subdir": platform, "build": build}
     problems.extend(
@@ -132,9 +146,12 @@ def _index_problems(path: Path, platform: str, package: str, version: str, pytho
         for key, expected in wanted.items()
         if index.get(key) != expected
     )
-    depends = [str(text) for text in index.get("depends", [])]
-    if not any(text.startswith(f"python >={python},<") for text in depends):
-        problems.append(f"{platform}/{path.name} does not depend on python {python} only ({depends})")
+    depends = [str(text) for text in raw_depends]
+    if python_requirement(python) not in depends:
+        problems.append(
+            f"{platform}/{path.name} does not depend on python {python} only ({depends}); "
+            f"expected {python_requirement(python)!r}"
+        )
     return problems
 
 
@@ -174,12 +191,33 @@ def channel_files(repodata: object) -> dict[str, str]:
         entries = repodata.get(key, {})
         if not isinstance(entries, dict):
             raise ValueError(f"repodata has a {key} that is not a JSON object")  # noqa: TRY004
-        held.update({name: str(meta.get("sha256", "")).lower() for name, meta in entries.items()})
+        for name, meta in entries.items():
+            if not isinstance(meta, dict):
+                raise ValueError(f"repodata has an entry {name!r} that is not a JSON object")  # noqa: TRY004
+            held[name] = str(meta.get("sha256", "")).lower()
     return held
 
 
-def channel_problems(packages_dir: Path, repodata_dir: Path) -> tuple[list[str], list[str]]:
+def planned_python_versions(text: str) -> tuple[str, ...]:
+    """Read the Python versions of the plan from the JSON list that the plan job writes (``["3.11","3.12"]``)."""
+    try:
+        versions = json.loads(text)
+    except ValueError as error:
+        raise ReleaseFilesError(f"the Python versions {text!r} are not a JSON list ({error})") from error
+    if not isinstance(versions, list) or not versions or not all(isinstance(item, str) for item in versions):
+        raise ReleaseFilesError(f'the Python versions {text!r} are not a JSON list of versions like ["3.14"]')
+    for item in versions:
+        python_tag(item)
+    return tuple(versions)
+
+
+def channel_problems(
+    packages_dir: Path, repodata_dir: Path, python_versions: tuple[str, ...]
+) -> tuple[list[str], list[str]]:
     """Return ``(problems, notes)``: what the channel does not hold, and what it holds from an earlier run.
+
+    Every Python version of the plan must have been built: a build whose artifact is missing from ``packages_dir`` is
+    a problem, not a build that is left out of the comparison.
 
     A package that the channel holds under the same name but with other bytes is only noted: conda builds are not
     reproducible, and ``anaconda upload --skip-existing`` keeps the file that an earlier run uploaded.
@@ -189,6 +227,14 @@ def channel_problems(packages_dir: Path, repodata_dir: Path) -> tuple[list[str],
         raise ReleaseFilesError(f"no package in {packages_dir}")
     problems: list[str] = []
     notes: list[str] = []
+    present = {
+        found.group(1) for files in folders.values() for path in files if (found := BUILD_OF_FILE.search(path.name))
+    }
+    problems.extend(
+        f"no package of the build for Python {python} ({python_tag(python)}) is in {packages_dir}"
+        for python in python_versions
+        if python_tag(python) not in present
+    )
     builds: dict[str, set[str]] = {}
     for platform, files in folders.items():
         try:
@@ -241,7 +287,9 @@ def _check_packages(args: argparse.Namespace) -> int:
 
 
 def _check_channel(args: argparse.Namespace) -> int:
-    problems, notes = channel_problems(args.packages_dir, args.repodata_dir)
+    problems, notes = channel_problems(
+        args.packages_dir, args.repodata_dir, planned_python_versions(args.python_versions)
+    )
     sys.stdout.write("\n".join(notes) + "\n" if notes else "")
     if problems:
         raise ReleaseFilesError("the channel does not hold the uploaded packages: " + "; ".join(problems))
@@ -274,6 +322,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     channel.add_argument("--packages-dir", type=Path, default=Path("packages"))
     channel.add_argument("--repodata-dir", type=Path, required=True, help="folder of <platform>.json repodata files")
+    channel.add_argument(
+        "--python-versions",
+        required=True,
+        help='the Python versions of the plan as a JSON list, for example ["3.11","3.14"]; each must have been built',
+    )
     channel.set_defaults(handler=_check_channel)
     return parser
 

@@ -13,20 +13,23 @@
 #
 # The packages are built from the files of the release tag v<version> (the commit that PyPI and the release page came
 # from), not from the tip of the default branch, which may have moved on. The scripts and this workflow are the ones of
-# the default branch. The version is the one in pyproject.toml of the default branch and the tag must exist.
+# the default branch. The version is the one in pyproject.toml of the default branch; the tag must exist and its
+# release page must be published (a tag alone is not a release).
 #
 # Four jobs, each with only the access it needs:
-#   plan     Reads the version, checks that the tag exists, checks out the source of the tag and reads from it what is
-#            built (conda_publish.py plan): the conda package name and the Python versions of the classifiers.
+#   plan     Reads the version, checks that the tag exists and that its release page is published, checks out the
+#            source of the tag and reads from it what is built (conda_publish.py plan): the conda package name
+#            and the Python versions of the classifiers.
 #   build    One run for each Python version (a matrix): conda build, conda convert to all platforms, then
 #            conda_publish.py check-packages: exactly one package for every platform, and what each package says about
 #            itself must agree with its file name. The packages of each run are uploaded as an artifact, and the later
 #            jobs use exactly these files. conda build also runs the import test of the recipe. This job has no secret.
 #   upload   Uploads every package with the Anaconda client. It runs in the environment "anaconda" and is the only job
-#            that can read the token. It checks out nothing and runs no script of this repository: it installs the
-#            client (a pinned version) and uploads the files of the artifacts.
+#            that can read the token. It checks out nothing and runs no script of this repository: it checks that
+#            every planned build was downloaded, installs the client (a pinned version) and uploads the files.
 #   verify   Asks the channel (the public repodata of every platform, with no token) whether it lists every uploaded
-#            file (conda_publish.py check-channel), and waits for the channel to catch up.
+#            file of every planned Python version (conda_publish.py check-channel), and waits for the channel to
+#            catch up.
 #
 # SETUP (already done; it is listed because this file must stay in step with it)
 #   GitHub environment "anaconda" (Settings, Environments): a required reviewer and the default branch only, and the
@@ -130,6 +133,25 @@ jobs:
               ;;
           esac
 
+      - name: Check that the release page is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # A tag alone is not a release: workflow 2 makes the page after PyPI accepted the files. A draft is not
+          # published either, and a page that cannot be read is not assumed to be there.
+          status=0
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=The release page could not be read::gh release view $TAG ended with status $status: there is no release page for the tag (run workflow 2 first), or GitHub could not be asked. Nothing is built."
+            exit 1
+          fi
+          if [ "$draft" != "false" ]; then
+            echo "::error title=The release page is a draft::The release $TAG is a draft. Publish it (workflow 2 does) before the conda packages. Nothing is built."
+            exit 1
+          fi
+          echo "The release page of $TAG is published."
+
       # The source of the release: the commit of the tag, in a folder of its own (the scripts stay the ones of the
       # default branch).
       - uses: actions/checkout@v7
@@ -152,7 +174,15 @@ jobs:
       - name: Resolve the commit of the tag
         id: commit
         run: |
-          echo "commit=$(git -C release-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # In its own command, so that a failed git stops the step (inside echo "$(...)" the failure is hidden).
+          commit="$(git -C release-source rev-parse HEAD)"
+          case "$commit" in
+            "" | *[!0-9a-f]*)
+              echo "::error title=The commit of the tag is not known::git rev-parse gave '$commit'. Nothing is built."
+              exit 1
+              ;;
+          esac
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Print the plan
         env:
@@ -277,6 +307,33 @@ jobs:
           merge-multiple: true
           path: packages
 
+      # The artifacts are matched by a pattern, so one that was deleted while this job waited for the approval would
+      # simply be missing: every Python version of the plan must have its package here before anything is uploaded.
+      - name: Check that every planned build was downloaded
+        env:
+          PACKAGE: ${{ needs.plan.outputs.package }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}
+        run: |
+          shopt -s nullglob
+          IFS=, read -r -a pythons <<< "$(printf '%s' "$PYTHON_VERSIONS" | tr -d '[]" ')"
+          if [ "${#pythons[@]}" -eq 0 ]; then
+            echo "::error title=No build is planned::The plan names no Python version ('$PYTHON_VERSIONS'). Nothing is uploaded."
+            exit 1
+          fi
+          missing=0
+          for python in "${pythons[@]}"; do
+            found=(packages/*/"$PACKAGE-$VERSION-py${python/./}_"*.tar.bz2)
+            if [ "${#found[@]}" -eq 0 ]; then
+              echo "::error title=A build is missing::No $PACKAGE $VERSION package for Python $python was downloaded from the artifacts (conda-python-$python). Nothing is uploaded."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Every planned build is here: ${pythons[*]}"
+
       - name: Install the Anaconda client
         run: |
           python3 -m venv "$RUNNER_TEMP/anaconda-client"
@@ -286,7 +343,16 @@ jobs:
         env:
           ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
         run: |
-          mapfile -t files < <(find packages -type f -name '*.tar.bz2' | sort)
+          # The list is made in a pipeline of its own that must succeed, and is read only after that: a find that fails
+          # after printing some names must not leave a partial list to upload. (A loop and not mapfile, which the bash of
+          # macOS does not have, so the tests can run this script there too.)
+          set -o pipefail
+          inventory="$RUNNER_TEMP/packages.txt"
+          find packages -type f -name '*.tar.bz2' | sort > "$inventory"
+          files=()
+          while IFS= read -r file; do
+            files+=("$file")
+          done < "$inventory"
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error title=Nothing to upload::The artifacts of the build jobs hold no package."
             exit 1
@@ -314,6 +380,8 @@ jobs:
           path: packages
 
       - name: Check that the channel lists every uploaded file
+        env:
+          PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}
         run: |
           # The channel serves the repodata of each platform some time after an upload, so a missing file is asked
           # again; any other problem ends the same way after the last attempt.
@@ -324,13 +392,20 @@ jobs:
             fetched=true
             for folder in packages/*/; do
               platform="$(basename "$folder")"
-              curl --fail --silent --show-error --location --retry 3 \
+              # Every transfer has a deadline (a server that stalls must not use up the time of the job), and the first
+              # one that fails ends the attempt: the next attempt starts again after the pause.
+              if ! curl --fail --silent --show-error --location \
+                --connect-timeout 10 --max-time 30 --retry 1 --retry-delay 2 \
                 --output "$repodata/$platform.json" \
-                "https://conda.anaconda.org/$ANACONDA_USER/$platform/repodata.json" || fetched=false
+                "https://conda.anaconda.org/$ANACONDA_USER/$platform/repodata.json"; then
+                fetched=false
+                break
+              fi
             done
             if [ "$fetched" = true ] && python3 .github/release/conda_publish.py check-channel \
               --packages-dir packages \
-              --repodata-dir "$repodata"; then
+              --repodata-dir "$repodata" \
+              --python-versions "$PYTHON_VERSIONS"; then
               exit 0
             fi
             echo "Attempt $attempt of 10: the channel does not list every file yet."

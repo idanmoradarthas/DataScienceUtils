@@ -86,6 +86,14 @@ def make_package(root: Path, platform: str, python: str = "3.14", number: int = 
     return path
 
 
+def write_raw_index(path: Path, payload: bytes) -> None:
+    """Replace a package by one whose ``info/index.json`` holds exactly these bytes."""
+    with tarfile.open(path, "w:bz2") as archive:
+        member = tarfile.TarInfo("info/index.json")
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+
+
 def make_build(root: Path, python: str = "3.14", platforms: tuple[str, ...] = PLATFORMS) -> None:
     """Write the folder of one build: one package for each platform."""
     for platform in platforms:
@@ -298,6 +306,11 @@ def test_a_package_of_another_version_is_not_accepted(tmp_path: Path):
         ({"depends": ["python >=3.13,<3.14.0a0"]}, "does not depend on python 3.14 only"),
         ({"depends": ["python >=3.11"]}, "does not depend on python 3.14 only"),
         ({"depends": []}, "does not depend on python 3.14 only"),
+        ({"depends": ["python >=3.14,<3.16.0a0"]}, "does not depend on python 3.14 only"),
+        ({"depends": ["python >=3.14,<4.0a0"]}, "does not depend on python 3.14 only"),
+        ({"depends": ["python >=3.14"]}, "does not depend on python 3.14 only"),
+        ({"depends": "python >=3.14,<3.15.0a0"}, "depends in info/index.json is not a list"),
+        ({"depends": None}, "depends in info/index.json is not a list"),
     ],
 )
 def test_a_package_that_says_something_else_than_its_file_and_folder_is_a_problem(
@@ -308,6 +321,43 @@ def test_a_package_that_says_something_else_than_its_file_and_folder_is_a_proble
     make_package(tmp_path, "win-64", **changes)
     problems = cp.package_problems(tmp_path, PACKAGE, VERSION, "3.14")
     assert any("win-64/" in problem and text in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(("python", "wanted"), [("3.14", "python >=3.14,<3.15.0a0"), ("3.9", "python >=3.9,<3.10.0a0")])
+def test_the_python_requirement_of_a_build_stops_at_the_next_minor_version(python: str, wanted: str):
+    """A package for Python 3.14 that allows 3.15 was not built for 3.14 only."""
+    assert cp.python_requirement(python) == wanted
+
+
+def test_a_package_that_allows_the_next_python_version_too_is_a_problem_and_the_exact_bound_is_not(tmp_path: Path):
+    """``<3.16.0a0`` passed a check of the prefix; only the bound that conda-build writes is right."""
+    make_build(tmp_path, platforms=cp.CORE_PLATFORMS)
+    assert cp.package_problems(tmp_path, PACKAGE, VERSION, "3.14") == []
+    make_package(tmp_path, "win-64", depends=["python >=3.14,<3.16.0a0"])
+    problems = cp.package_problems(tmp_path, PACKAGE, VERSION, "3.14")
+    assert len(problems) == 1
+    assert "win-64/" in problems[0]
+    assert "expected 'python >=3.14,<3.15.0a0'" in problems[0]
+
+
+@pytest.mark.parametrize("payload", [b"null", b"[]", b'"text"', b"7", b"true"])
+def test_an_index_that_is_not_a_json_object_is_a_problem_and_not_a_traceback(tmp_path: Path, payload: bytes):
+    """``json.load`` accepts ``null`` and ``[]``; the script must say so instead of failing on ``.get``."""
+    make_build(tmp_path, platforms=cp.CORE_PLATFORMS)
+    write_raw_index(tmp_path / "win-64" / f"{PACKAGE}-{VERSION}-py314_0.tar.bz2", payload)
+    problems = cp.package_problems(tmp_path, PACKAGE, VERSION, "3.14")
+    assert len(problems) == 1
+    assert "win-64/" in problems[0]
+    assert "info/index.json is not a JSON object" in problems[0]
+
+
+def test_the_check_packages_command_ends_with_exit_code_2_for_an_index_that_is_not_an_object(tmp_path: Path, capsys):
+    """The documented result for a package that is not right is the message and the code 2, never a traceback."""
+    make_build(tmp_path, platforms=cp.CORE_PLATFORMS)
+    write_raw_index(tmp_path / "win-64" / f"{PACKAGE}-{VERSION}-py314_0.tar.bz2", b"null")
+    argv = ["check-packages", "--packages-dir", str(tmp_path), "--package", PACKAGE, "--version", VERSION]
+    assert cp.main([*argv, "--python", "3.14"]) == 2
+    assert "info/index.json is not a JSON object" in capsys.readouterr().err
 
 
 def test_a_file_that_is_not_a_conda_package_is_a_problem_and_not_a_traceback(tmp_path: Path):
@@ -366,7 +416,18 @@ def test_the_files_of_the_channel_come_from_both_kinds_of_packages():
     assert cp.channel_files({"packages": {"c.tar.bz2": {"md5": "only"}}}) == {"c.tar.bz2": ""}
 
 
-@pytest.mark.parametrize("repodata", [[], "text", {"packages": []}, {"packages.conda": "x"}])
+@pytest.mark.parametrize(
+    "repodata",
+    [
+        [],
+        "text",
+        {"packages": []},
+        {"packages.conda": "x"},
+        {"packages": {"x.tar.bz2": None}},
+        {"packages": {"x.tar.bz2": "abc"}},
+        {"packages.conda": {"y.conda": []}},
+    ],
+)
 def test_repodata_that_is_not_the_repodata_of_a_platform_is_refused(repodata: object):
     """An error page or an empty answer is not read as an empty channel."""
     with pytest.raises(ValueError, match="repodata"):
@@ -380,7 +441,7 @@ def test_a_channel_that_lists_every_uploaded_file_with_the_same_bytes_has_no_pro
     make_build(packages, python="3.13")
     for platform, files in digests(packages).items():
         write_repodata(repodata, platform, files)
-    problems, notes = cp.channel_problems(packages, repodata)
+    problems, notes = cp.channel_problems(packages, repodata, ("3.13", "3.14"))
     assert problems == []
     assert len(notes) == 2 * len(PLATFORMS)
     assert all("on the channel, the same file" in note for note in notes)
@@ -393,7 +454,7 @@ def test_a_file_that_the_channel_does_not_list_yet_is_a_problem(tmp_path: Path):
     state = digests(packages)
     write_repodata(repodata, "linux-64", state["linux-64"])
     write_repodata(repodata, "win-64", {})
-    problems, _ = cp.channel_problems(packages, repodata)
+    problems, _ = cp.channel_problems(packages, repodata, ("3.14",))
     assert problems == [f"win-64/{PACKAGE}-{VERSION}-py314_0.tar.bz2 is not on the channel"]
 
 
@@ -402,7 +463,7 @@ def test_a_file_of_the_same_name_with_other_bytes_is_a_note_and_not_a_problem(tm
     packages, repodata = tmp_path / "packages", tmp_path / "repodata"
     make_build(packages, platforms=("linux-64",))
     write_repodata(repodata, "linux-64", {f"{PACKAGE}-{VERSION}-py314_0.tar.bz2": "0" * 64})
-    problems, notes = cp.channel_problems(packages, repodata)
+    problems, notes = cp.channel_problems(packages, repodata, ("3.14",))
     assert problems == []
     assert notes == [
         f"linux-64/{PACKAGE}-{VERSION}-py314_0.tar.bz2: "
@@ -417,9 +478,25 @@ def test_a_platform_whose_repodata_could_not_be_read_is_a_problem(tmp_path: Path
     state = digests(packages)
     write_repodata(repodata, "linux-64", state["linux-64"])
     (repodata / "win-64.json").write_text("<html>Bad Gateway</html>", encoding="utf-8")
-    problems, _ = cp.channel_problems(packages, repodata)
+    problems, _ = cp.channel_problems(packages, repodata, ("3.14",))
     assert sorted(text.split(":")[0] for text in problems) == ["osx-64", "win-64"]
     assert all("no usable repodata of the channel" in text for text in problems)
+
+
+@pytest.mark.parametrize("entry", ["null", "[]", '"text"', "7"])
+def test_a_repodata_entry_that_is_not_an_object_is_a_problem_of_its_platform_and_not_a_traceback(
+    tmp_path: Path, entry: str
+):
+    """``{"packages": {"x.tar.bz2": null}}`` is what a broken answer can look like; the workflow asks again."""
+    packages, repodata = tmp_path / "packages", tmp_path / "repodata"
+    make_build(packages, platforms=("linux-64", "win-64"))
+    write_repodata(repodata, "linux-64", digests(packages)["linux-64"])
+    repodata.mkdir(exist_ok=True)
+    (repodata / "win-64.json").write_text(f'{{"packages": {{"x.tar.bz2": {entry}}}}}', encoding="utf-8")
+    problems, _ = cp.channel_problems(packages, repodata, ("3.14",))
+    assert len(problems) == 1
+    assert problems[0].startswith("win-64: no usable repodata of the channel")
+    assert "that is not a JSON object" in problems[0]
 
 
 def test_python_versions_built_for_different_platforms_are_a_problem(tmp_path: Path):
@@ -429,18 +506,38 @@ def test_python_versions_built_for_different_platforms_are_a_problem(tmp_path: P
     make_build(packages, python="3.13", platforms=("linux-64",))
     for platform, files in digests(packages).items():
         write_repodata(repodata, platform, files)
-    problems, _ = cp.channel_problems(packages, repodata)
+    problems, _ = cp.channel_problems(packages, repodata, ("3.13", "3.14"))
     assert len(problems) == 1
     assert problems[0].startswith("the Python versions were not built for the same platforms")
     assert '"py313": ["linux-64"]' in problems[0]
     assert '"py314": ["linux-64", "win-64"]' in problems[0]
 
 
+def test_a_planned_build_that_was_not_downloaded_is_a_problem_even_when_the_others_are_on_the_channel(tmp_path: Path):
+    """The artifact of one build can be gone while the others are fine: the files that are left must not decide."""
+    packages, repodata = tmp_path / "packages", tmp_path / "repodata"
+    make_build(packages, python="3.13")
+    make_build(packages, python="3.12")
+    for platform, files in digests(packages).items():
+        write_repodata(repodata, platform, files)
+    problems, _ = cp.channel_problems(packages, repodata, ("3.12", "3.13", "3.14"))
+    assert problems == [f"no package of the build for Python 3.14 (py314) is in {packages}"]
+    assert cp.channel_problems(packages, repodata, ("3.12", "3.13"))[0] == []
+
+
 def test_a_folder_without_packages_is_refused(tmp_path: Path):
     """An artifact that was not downloaded must not pass as an upload of nothing."""
     (tmp_path / "packages").mkdir()
     with pytest.raises(ReleaseFilesError, match="no package in"):
-        cp.channel_problems(tmp_path / "packages", tmp_path / "repodata")
+        cp.channel_problems(tmp_path / "packages", tmp_path / "repodata", ("3.14",))
+
+
+def test_the_planned_python_versions_are_read_from_the_json_list_of_the_plan_job():
+    """The plan job writes ``["3.11","3.12"]``; anything else is refused before the channel is asked."""
+    assert cp.planned_python_versions('["3.11","3.12","3.13","3.14"]') == ("3.11", "3.12", "3.13", "3.14")
+    for text in ("", "3.14", "[]", "{}", "[3.14]", '["3.14", 3]', '["py314"]', '["3.14.1"]', "not json"):
+        with pytest.raises(ReleaseFilesError):
+            cp.planned_python_versions(text)
 
 
 # ------------------------------------------------------------------ the command line
@@ -503,10 +600,36 @@ def test_the_check_channel_command_ends_with_the_exit_code_that_the_workflow_loo
     """0 when the channel lists everything; 2 when it does not, with the notes printed in both cases."""
     packages, repodata = tmp_path / "packages", tmp_path / "repodata"
     make_build(packages, platforms=("linux-64",))
-    argv = ["check-channel", "--packages-dir", str(packages), "--repodata-dir", str(repodata)]
+    argv = [
+        "check-channel",
+        "--packages-dir",
+        str(packages),
+        "--repodata-dir",
+        str(repodata),
+        "--python-versions",
+        '["3.14"]',
+    ]
     write_repodata(repodata, "linux-64", {})
     assert cp.main(argv) == 2
     assert "is not on the channel" in capsys.readouterr().err
     write_repodata(repodata, "linux-64", digests(packages)["linux-64"])
     assert cp.main(argv) == 0
     assert "on the channel, the same file" in capsys.readouterr().out
+
+
+def test_the_check_channel_command_needs_the_planned_python_versions_and_reports_a_missing_build(
+    tmp_path: Path, capsys
+):
+    """Without the plan there is nothing to compare the downloaded builds with, so the option is required."""
+    packages, repodata = tmp_path / "packages", tmp_path / "repodata"
+    make_build(packages, platforms=("linux-64",))
+    write_repodata(repodata, "linux-64", digests(packages)["linux-64"])
+    base = ["check-channel", "--packages-dir", str(packages), "--repodata-dir", str(repodata)]
+    with pytest.raises(SystemExit) as stopped:
+        cp.main(base)
+    assert stopped.value.code == 2
+    capsys.readouterr()
+    assert cp.main([*base, "--python-versions", '["3.13","3.14"]']) == 2
+    assert "no package of the build for Python 3.13" in capsys.readouterr().err
+    assert cp.main([*base, "--python-versions", "3.14"]) == 2
+    assert "are not a JSON list" in capsys.readouterr().err

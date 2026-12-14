@@ -94,10 +94,15 @@ def _step_script(job_name: str, step_name: str) -> str:
     return textwrap.dedent(found.group(1))
 
 
+# The bash of macOS is 3.2 and has no ``mapfile`` or ``readarray``. Switching them off makes every bash behave like
+# it for these two, so a step script that needs them fails here on Linux too and not only on the macOS runner.
+BASH_3_2 = "enable -n mapfile readarray 2>/dev/null || true"
+
+
 def _run_script(script: str, stubs: str, env: dict[str, str], cwd: Path) -> tuple[int, str]:
     """Run a step script with bash like the runner does (``-e -o pipefail``); ``stubs`` are shell functions."""
     result = subprocess.run(  # noqa: S603
-        [BASH, "-e", "-o", "pipefail", "-c", f"{stubs}\n{script}"],
+        [BASH, "-e", "-o", "pipefail", "-c", f"{BASH_3_2}\n{stubs}\n{script}"],
         capture_output=True,
         text=True,
         env={**os.environ, **env},
@@ -106,6 +111,11 @@ def _run_script(script: str, stubs: str, env: dict[str, str], cwd: Path) -> tupl
         timeout=60,
     )
     return result.returncode, result.stdout + result.stderr
+
+
+def _checkout_steps(code: str) -> list[str]:
+    """Return the text of every ``actions/checkout`` step of the code (comment lines are not in it)."""
+    return [step for step in re.split(r"(?m)^      - ", code) if step.startswith("uses: actions/checkout@")]
 
 
 def _permissions(job: str) -> list[str]:
@@ -175,9 +185,12 @@ def test_the_packages_are_built_from_the_release_tag_and_the_build_uses_the_comm
 
 
 def test_no_checkout_keeps_the_token_of_the_run():
-    """Every checkout drops the credentials: nothing in this workflow runs git against GitHub except ls-remote."""
-    assert TEXT.count("persist-credentials: false") == TEXT.count("actions/checkout@")
-    assert TEXT.count("fetch-depth: 1") == TEXT.count("actions/checkout@")
+    """Every checkout step drops the credentials itself: a line that is commented out in one of them is found."""
+    steps = _checkout_steps(CODE)
+    assert len(steps) == TEXT.count("actions/checkout@") == 5
+    for step in steps:
+        assert re.search(r"^ {10}persist-credentials: false$", step, re.MULTILINE), step
+        assert re.search(r"^ {10}fetch-depth: 1$", step, re.MULTILINE), step
 
 
 def test_the_tag_is_checked_before_anything_is_built():
@@ -185,6 +198,7 @@ def test_the_tag_is_checked_before_anything_is_built():
     plan = _job("plan")
     assert 'git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG"' in plan
     assert plan.index("conda_publish.py version") < plan.index("ls-remote") < plan.index("refs/tags/${{")
+    assert plan.index("ls-remote") < plan.index("gh release view") < plan.index("refs/tags/${{")
     assert plan.index("refs/tags/${{") < plan.index("conda_publish.py plan") < plan.index("Print the plan")
     assert "needs: plan" in _job("build")
     assert "GITHUB_STEP_SUMMARY" in plan
@@ -351,8 +365,18 @@ def test_the_channel_check_uses_the_public_repodata_and_no_token():
     assert "conda_publish.py check-channel" in job
     assert "--packages-dir packages" in job
     assert '--repodata-dir "$repodata"' in job
+    assert '--python-versions "$PYTHON_VERSIONS"' in job
+    assert "PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}" in job
     assert "ANACONDA_API_TOKEN" not in job
     assert "for attempt in 1 2 3 4 5 6 7 8 9 10; do" in job
+
+
+def test_no_step_script_needs_a_newer_bash_than_the_one_of_macos():
+    """The scripts run on Ubuntu, but the tests run them on the machine of the developer and on the macOS runner."""
+    for block in _run_blocks():
+        code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+        assert not re.search(r"\b(mapfile|readarray|coproc)\b", code), block
+        assert not re.search(r"declare\s+-[a-zA-Z]*A|\$\{[A-Za-z_]+(\^\^|,,)|&>>|\|&", code), block
 
 
 def test_inputs_and_outputs_reach_the_shell_only_through_environment_variables():
@@ -407,6 +431,83 @@ def test_the_tag_check_goes_on_only_when_git_says_that_the_tag_is_there(
     code, out = _run_script(script, 'git() { return "$GIT_STATUS"; }', env, tmp_path)
     assert code == exit_code, out
     assert text in out
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("gh_status", "draft", "exit_code", "text"),
+    [
+        (0, "false", 0, "is published"),
+        (0, "true", 1, "is a draft"),
+        (0, "", 1, "is a draft"),
+        (1, "", 1, "could not be read"),
+        (4, "", 1, "could not be read"),
+    ],
+)
+def test_the_release_page_must_be_published_and_a_tag_alone_is_not_enough(
+    tmp_path: Path, gh_status: int, draft: str, exit_code: int, text: str
+):
+    """``gh release view`` fails for a tag without a page; a draft, or an answer that is not ``false``, is refused."""
+    script = _step_script("plan", "Check that the release page is published")
+    stubs = (
+        'gh() { echo "gh $*" >> "$LOG"; if [ "$GH_STATUS" -ne 0 ]; then return "$GH_STATUS"; fi; echo "$GH_DRAFT"; }'
+    )
+    env = {
+        "GH_STATUS": str(gh_status),
+        "GH_DRAFT": draft,
+        "TAG": "v1.10.0",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "LOG": str(tmp_path / "log.txt"),
+    }
+    code, out = _run_script(script, stubs, env, tmp_path)
+    assert code == exit_code, out
+    assert text in out
+    assert (tmp_path / "log.txt").read_text(encoding="utf-8").strip() == (
+        "gh release view v1.10.0 --repo owner/repo --json isDraft --jq .isDraft"
+    )
+
+
+def test_the_release_page_check_has_the_token_of_the_run_and_nothing_more():
+    """The read-only token of the workflow is enough to read a published release; no other secret is involved."""
+    step = _step("plan", "Check that the release page is published")
+    assert "GH_TOKEN: ${{ github.token }}" in step
+    assert "secrets." not in step
+    assert _permissions(_job("plan")) == []
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("git_status", "printed", "exit_code"),
+    [
+        (0, "31fb807b5496addd9d979d74711de2e679e06892", 0),
+        (128, "", 128),
+        (0, "", 1),
+        (0, "fatal: not a git repository", 1),
+        (0, "HEAD", 1),
+    ],
+)
+def test_the_commit_of_the_tag_is_written_only_when_git_resolved_it(
+    tmp_path: Path, git_status: int, printed: str, exit_code: int
+):
+    """A failed ``git rev-parse`` must stop the step: a ``commit=`` with nothing makes the build use another commit."""
+    output = tmp_path / "github_output.txt"
+    stubs = 'git() { echo "git $*" >> "$LOG"; [ -n "$GIT_OUT" ] && echo "$GIT_OUT"; return "$GIT_STATUS"; }'
+    env = {
+        "GIT_STATUS": str(git_status),
+        "GIT_OUT": printed,
+        "GITHUB_OUTPUT": str(output),
+        "LOG": str(tmp_path / "log.txt"),
+    }
+    code, out = _run_script(_step_script("plan", "Resolve the commit of the tag"), stubs, env, tmp_path)
+    assert (code == 0) == (exit_code == 0), out
+    written = output.read_text(encoding="utf-8") if output.exists() else ""
+    if exit_code == 0:
+        assert written == f"commit={printed}\n"
+    else:
+        assert "commit=" not in written
+        if git_status == 0:  # git answered, but not with a commit: the step says so
+            assert "The commit of the tag is not known" in out
+    assert (tmp_path / "log.txt").read_text(encoding="utf-8").strip() == "git -C release-source rev-parse HEAD"
 
 
 @needs_bash
@@ -499,10 +600,84 @@ def test_the_upload_step_stops_when_the_artifacts_hold_no_package(tmp_path: Path
     assert "a-token-that-must-not-be-printed" not in out
 
 
+PLANNED_ENV = {
+    "PACKAGE": "data-science-utils",
+    "VERSION": "1.10.0",
+    "PYTHON_VERSIONS": '["3.13","3.14"]',
+}
+
+
+def _write_builds(tmp_path: Path, pythons: tuple[str, ...]) -> None:
+    for python in pythons:
+        for platform in ("linux-64", "win-64"):
+            folder = tmp_path / "packages" / platform
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"data-science-utils-1.10.0-py{python.replace('.', '')}_0.tar.bz2").write_bytes(b"x")
+
+
+@needs_bash
+def test_the_upload_job_checks_that_every_planned_build_was_downloaded(tmp_path: Path):
+    """Every Python version of the plan has a package for the version, so a full download goes on."""
+    _write_builds(tmp_path, ("3.13", "3.14"))
+    code, out = _run_script(
+        _step_script("upload", "Check that every planned build was downloaded"), "", PLANNED_ENV, tmp_path
+    )
+    assert code == 0, out
+    assert "Every planned build is here: 3.13 3.14" in out
+
+
+@needs_bash
+@pytest.mark.parametrize("missing", ["3.13", "3.14"])
+def test_the_upload_job_stops_when_the_artifact_of_a_planned_build_is_gone(tmp_path: Path, missing: str):
+    """The pattern of the download does not need any artifact, so the files that are left must not decide."""
+    _write_builds(tmp_path, tuple({"3.13", "3.14"} - {missing}))
+    code, out = _run_script(
+        _step_script("upload", "Check that every planned build was downloaded"), "", PLANNED_ENV, tmp_path
+    )
+    assert code == 1, out
+    assert f"for Python {missing} was downloaded" in out
+    assert "Every planned build is here" not in out
+
+
+@needs_bash
+@pytest.mark.parametrize("versions", ["", "[]", "[ ]"])
+def test_the_upload_job_stops_when_the_plan_names_no_python_version(tmp_path: Path, versions: str):
+    """An empty plan must not pass as a plan that is complete."""
+    _write_builds(tmp_path, ("3.14",))
+    env = {**PLANNED_ENV, "PYTHON_VERSIONS": versions}
+    code, out = _run_script(_step_script("upload", "Check that every planned build was downloaded"), "", env, tmp_path)
+    assert code == 1, out
+    assert "The plan names no Python version" in out
+
+
+def test_the_check_of_the_planned_builds_runs_before_the_client_is_installed_and_without_the_token():
+    """It is a step of its own, in front of the step that holds the token, and it runs no script of the repository."""
+    job = _job("upload")
+    step = _step("upload", "Check that every planned build was downloaded")
+    assert "ANACONDA_API_TOKEN" not in step
+    assert "conda_publish.py" not in step
+    assert job.index("uses: actions/download-artifact") < job.index("Check that every planned build was downloaded")
+    assert job.index("Check that every planned build was downloaded") < job.index("- name: Install the Anaconda client")
+    assert "PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}" in step
+
+
+@needs_bash
+def test_the_upload_step_stops_when_listing_the_packages_fails_after_it_printed_some(tmp_path: Path):
+    """A ``find`` that dies half way leaves a partial list, which must not be uploaded."""
+    _write_builds(tmp_path, ("3.14",))
+    env = _fake_anaconda(tmp_path)
+    stubs = "find() { echo packages/linux-64/data-science-utils-1.10.0-py314_0.tar.bz2; return 1; }"
+    code, out = _run_script(_step_script("upload", "Upload the packages"), stubs, env, tmp_path)
+    assert code != 0, out
+    assert not (tmp_path / "record.txt").exists()
+    assert "Uploading" not in out
+
+
 VERIFY_STUBS = """\
 sleep() { echo "sleep $1" >> "$LOG"; }
 curl() {
   local out=""
+  echo "curl $*" >> "$CURL_LOG"
   while [ $# -gt 0 ]; do
     if [ "$1" = "--output" ]; then out="$2"; fi
     shift
@@ -511,6 +686,7 @@ curl() {
   echo '{}' > "$out"
 }
 python3() {
+  echo "python3 $*" >> "$PY_LOG"
   local n; n="$(cat "$COUNT" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$COUNT"
   [ "$n" -ge "$SUCCEEDS_AT" ]
 }
@@ -525,6 +701,9 @@ def _verify_env(tmp_path: Path, **values: str) -> dict[str, str]:
         "ANACONDA_USER": "idanmorad",
         "LOG": str(tmp_path / "log.txt"),
         "COUNT": str(tmp_path / "count.txt"),
+        "CURL_LOG": str(tmp_path / "curl.txt"),
+        "PY_LOG": str(tmp_path / "py.txt"),
+        "PYTHON_VERSIONS": '["3.14"]',
         "CURL_FAILS": "0",
         "SUCCEEDS_AT": "1",
         **values,
@@ -545,6 +724,28 @@ def test_the_channel_check_asks_again_until_the_script_is_satisfied(tmp_path: Pa
     assert log == ["sleep 30"] * sleeps
     assert (tmp_path / "runner" / "repodata" / "linux-64.json").is_file()
     assert (tmp_path / "runner" / "repodata" / "win-64.json").is_file()
+    last = (tmp_path / "py.txt").read_text(encoding="utf-8").splitlines()[-1]
+    assert last.endswith(
+        "check-channel --packages-dir packages --repodata-dir "
+        + str(tmp_path / "runner" / "repodata")
+        + ' --python-versions ["3.14"]'
+    )
+
+
+@needs_bash
+def test_every_download_of_the_channel_check_has_a_deadline_and_a_failed_one_ends_the_attempt(tmp_path: Path):
+    """A stalling server must not use up the job: bounded transfers, and no more fetches after a failed one."""
+    env = _verify_env(tmp_path, SUCCEEDS_AT="99", CURL_FAILS="1")
+    (tmp_path / "runner").mkdir()
+    code, _ = _run_script(
+        _step_script("verify", "Check that the channel lists every uploaded file"), VERIFY_STUBS, env, tmp_path
+    )
+    assert code == 1
+    calls = (tmp_path / "curl.txt").read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 10  # one failed fetch for each of the ten attempts, not one for each platform folder
+    for call in calls:
+        assert "--connect-timeout 10 --max-time 30 --retry 1" in call
+    assert not (tmp_path / "py.txt").exists()  # the script is not run on repodata that was not fetched
 
 
 @needs_bash
