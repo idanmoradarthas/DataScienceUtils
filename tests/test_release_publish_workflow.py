@@ -138,6 +138,16 @@ def test_it_runs_only_on_the_default_branch_and_every_job_uses_the_commit_that_s
     assert TEXT.count("ref: ${{ github.sha }}") == 3
 
 
+def test_no_checkout_keeps_the_token_of_the_run_and_the_old_token_note_is_gone():
+    """The release job uses ``GH_TOKEN``, so no checkout stores the token; the old PyPI token is not mentioned."""
+    steps = [step for step in re.split(r"(?m)^      - ", CODE) if step.startswith("uses: actions/checkout@")]
+    assert len(steps) == TEXT.count("actions/checkout@") == 3
+    for step in steps:  # each checkout drops it itself, so a line that is commented out in one of them is found
+        assert re.search(r"^ {10}persist-credentials: false$", step, re.MULTILINE), step
+    assert "UV_PUBLISH_TOKEN" not in TEXT
+    assert "Still to do after the first successful publish" not in TEXT
+
+
 def test_no_token_password_or_secret_is_used_and_nothing_runs_a_model():
     """Trusted publishing needs none, so an old token cannot be used by this workflow, even by mistake."""
     lowered = CODE.lower()

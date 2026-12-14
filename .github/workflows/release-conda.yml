@@ -1,0 +1,425 @@
+# Release chain, step 3 of the release process: build the conda packages of a release and upload them to Anaconda.org.
+#
+# The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
+#   1. Release - Write the changelog and open its pull request   (release-notes.yml)
+#   2. Release - Publish to PyPI and create the release page      (release.yml)
+#   3. Release - Publish the conda packages to Anaconda.org       (this one; run it after the release page is created)
+#   4. ...                                                         (later: the posts)
+#
+# It replaces the manual scripts deploy-conda.sh / deploy-conda.bat / deploy-docker.sh / deploy-docker.bat (and the
+# Dockerfile, requirements-conda.txt and the recipe's bld.bat that they needed). What they did is done here, from the
+# release and not from whatever was on a computer: one conda-build for each Python version of the classifiers of
+# pyproject.toml, each converted to every platform (conda convert --platform all), everything uploaded to the channel.
+#
+# The packages are built from the files of the release tag v<version> (the commit that PyPI and the release page came
+# from), not from the tip of the default branch, which may have moved on. The scripts and this workflow are the ones of
+# the default branch. The version is the one in pyproject.toml of the default branch; the tag must exist and its
+# release page must be published (a tag alone is not a release).
+#
+# Four jobs, each with only the access it needs:
+#   plan     Reads the version, checks that the tag exists and that its release page is published, checks out the
+#            source of the tag and reads from it what is built (conda_publish.py plan): the conda package name
+#            and the Python versions of the classifiers.
+#   build    One run for each Python version (a matrix): conda build, conda convert to all platforms, then
+#            conda_publish.py check-packages: exactly one package for every platform, and what each package says about
+#            itself must agree with its file name. The packages of each run are uploaded as an artifact, and the later
+#            jobs use exactly these files. conda build also runs the import test of the recipe. This job has no secret.
+#   upload   Uploads every package with the Anaconda client. It runs in the environment "anaconda" and is the only job
+#            that can read the token. It checks out nothing and runs no script of this repository: it checks that
+#            every planned build was downloaded, installs the client (a pinned version) and uploads the files.
+#   verify   Asks the channel (the public repodata of every platform, with no token) whether it lists every uploaded
+#            file of every planned Python version (conda_publish.py check-channel), and waits for the channel to
+#            catch up (10 attempts, 12 minutes at the most).
+#
+# SETUP (already done; it is listed because this file must stay in step with it)
+#   GitHub environment "anaconda" (Settings, Environments): a required reviewer and the default branch only, and the
+#   secret ANACONDA_API_TOKEN: an access token of the Anaconda.org account that owns the channel (ANACONDA_USER
+#   below), with the right to upload packages. The "upload" job therefore waits for an approval, which is the moment
+#   to read the plan and the list of the files in the job summary of the build jobs.
+#
+# A run with dry_run switched on does the first two jobs only: it checks, builds and converts, and uploads nothing.
+# If a run stops after some files were uploaded, run it again: the upload skips the files that the channel already
+# holds (conda builds are not reproducible, so the bytes may differ from the new build; the files of the earlier run
+# stay, and the verify job says so). The channel is never overwritten.
+#
+# The tools are pinned here: conda-build and micromamba for the build job, the Anaconda client for the upload job.
+# Change a pin by hand, run this workflow as a dry run, and read the list of files in the summary: a new conda-build
+# may convert to other platforms, and everything that conda convert --platform all makes is uploaded.
+
+name: "3. Release - Publish the conda packages to Anaconda.org (run after the release page is created)"
+run-name: "Conda packages ${{ github.ref_name }}${{ inputs.dry_run && ' (dry run)' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: check, build and convert the packages, upload nothing"
+        required: true
+        type: boolean
+        default: false
+
+# Read access for every job; no job needs more.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-conda
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The Anaconda.org account that owns the channel, and the versions of the tools that build and upload.
+  ANACONDA_USER: idanmorad
+  CONDA_BUILD_VERSION: "26.9.1"
+  MICROMAMBA_VERSION: "2.10.0-0"
+  ANACONDA_CLIENT_VERSION: "1.16.0"
+
+jobs:
+  plan:
+    name: "Check the release"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.commit.outputs.commit }}
+      package: ${{ steps.plan.outputs.package }}
+      python_versions: ${{ steps.plan.outputs.python_versions }}
+    steps:
+      # Packages are published from the default branch only. (A comparison in an expression ignores the case of the
+      # letters, so the whole ref is compared in the shell.)
+      - name: Check that this run is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error title=Not the default branch::This run is on $GITHUB_REF; packages are published only from refs/heads/$DEFAULT_BRANCH."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read the version
+        id: version
+        run: |
+          python3 .github/release/conda_publish.py version --github-output "$GITHUB_OUTPUT"
+
+      - name: Check that the release was made
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # The status of git ls-remote --exit-code: 0 the tag is there, 2 there is no such tag, anything else (128 for
+          # example) means that GitHub could not be asked, which is not the same as a missing tag.
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" > /dev/null || status=$?
+          case "$status" in
+            0)
+              echo "The tag $TAG exists."
+              ;;
+            2)
+              echo "::error title=The release was not made::The tag $TAG does not exist. Run workflow 2 (Publish to PyPI and create the release page) first. Nothing is built."
+              exit 1
+              ;;
+            *)
+              echo "::error title=The tag could not be checked::git ls-remote ended with status $status, so it is not known whether $TAG exists. Nothing is built."
+              exit 1
+              ;;
+          esac
+
+      - name: Check that the release page is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # A tag alone is not a release: workflow 2 makes the page after PyPI accepted the files. A draft is not
+          # published either, and a page that cannot be read is not assumed to be there.
+          status=0
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=The release page could not be read::gh release view $TAG ended with status $status: there is no release page for the tag (run workflow 2 first), or GitHub could not be asked. Nothing is built."
+            exit 1
+          fi
+          if [ "$draft" != "false" ]; then
+            echo "::error title=The release page is a draft::The release $TAG is a draft. Publish it (workflow 2 does) before the conda packages. Nothing is built."
+            exit 1
+          fi
+          echo "The release page of $TAG is published."
+
+      # The source of the release: the commit of the tag, in a folder of its own (the scripts stay the ones of the
+      # default branch).
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          path: release-source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read and check the source of the release
+        id: plan
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 .github/release/conda_publish.py plan \
+            --source release-source \
+            --version "$VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Resolve the commit of the tag
+        id: commit
+        run: |
+          # In its own command, so that a failed git stops the step (inside echo "$(...)" the failure is hidden).
+          commit="$(git -C release-source rev-parse HEAD)"
+          case "$commit" in
+            "" | *[!0-9a-f]*)
+              echo "::error title=The commit of the tag is not known::git rev-parse gave '$commit'. Nothing is built."
+              exit 1
+              ;;
+          esac
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Print the plan
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+          PACKAGE: ${{ steps.plan.outputs.package }}
+          PYTHON_VERSIONS: ${{ steps.plan.outputs.python_versions }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo "### Conda packages to publish"
+            echo
+            echo "- Package: \`$PACKAGE\` $VERSION"
+            echo "- Tag: \`$TAG\`, commit \`$COMMIT\`"
+            echo "- Python versions (one build each): \`$PYTHON_VERSIONS\`"
+            echo "- Channel: https://anaconda.org/$ANACONDA_USER"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- Dry run: the packages are built and checked, nothing is uploaded."
+            else
+              echo "- The upload waits for an approval of the environment \`anaconda\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: "Build the packages (Python ${{ matrix.python }})"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.plan.outputs.python_versions) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PACKAGE: ${{ needs.plan.outputs.package }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The source that is built: the commit of the tag, which the plan resolved.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: release-source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install conda-build
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          micromamba-version: ${{ env.MICROMAMBA_VERSION }}
+          environment-name: conda-build
+          create-args: conda-build==${{ env.CONDA_BUILD_VERSION }}
+          init-shell: bash
+          condarc: |
+            channels:
+              - conda-forge
+
+      - name: Build the package
+        shell: bash -el {0}
+        run: |
+          conda build --python "$PYTHON" release-source/data-science-utils \
+            -c conda-forge --override-channels \
+            --output-folder outputdir --package-format 1
+
+      - name: Convert the package to all platforms
+        shell: bash -el {0}
+        run: |
+          shopt -s nullglob
+          built=(outputdir/linux-64/"$PACKAGE-$VERSION-py${PYTHON/./}_"*.tar.bz2)
+          if [ "${#built[@]}" -ne 1 ]; then
+            echo "::error title=The package was not built::Expected one $PACKAGE $VERSION package for Python $PYTHON in outputdir/linux-64, found ${#built[@]}."
+            exit 1
+          fi
+          conda convert -f --platform all "${built[0]}" -o outputdir/
+
+      - name: Check the packages
+        run: |
+          listing="$(python3 .github/release/conda_publish.py check-packages \
+            --packages-dir outputdir \
+            --package "$PACKAGE" \
+            --version "$VERSION" \
+            --python "$PYTHON")"
+          echo "$listing"
+          {
+            echo "### Python $PYTHON"
+            echo
+            echo '```'
+            echo "$listing"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: conda-python-${{ matrix.python }}
+          path: outputdir/*/*.tar.bz2
+          if-no-files-found: error
+          retention-days: 30
+
+  upload:
+    name: "Upload to Anaconda.org"
+    needs: [plan, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: anaconda
+      url: https://anaconda.org/${{ env.ANACONDA_USER }}/${{ needs.plan.outputs.package }}
+    permissions:
+      contents: read
+    steps:
+      # No checkout: nothing from the repository is needed (or run) in the job that can read the token.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: conda-python-*
+          merge-multiple: true
+          path: packages
+
+      # The artifacts are matched by a pattern, so one that was deleted while this job waited for the approval would
+      # simply be missing: every Python version of the plan must have its package here before anything is uploaded.
+      - name: Check that every planned build was downloaded
+        env:
+          PACKAGE: ${{ needs.plan.outputs.package }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}
+        run: |
+          shopt -s nullglob
+          IFS=, read -r -a pythons <<< "$(printf '%s' "$PYTHON_VERSIONS" | tr -d '[]" ')"
+          if [ "${#pythons[@]}" -eq 0 ]; then
+            echo "::error title=No build is planned::The plan names no Python version ('$PYTHON_VERSIONS'). Nothing is uploaded."
+            exit 1
+          fi
+          missing=0
+          for python in "${pythons[@]}"; do
+            found=(packages/*/"$PACKAGE-$VERSION-py${python/./}_"*.tar.bz2)
+            if [ "${#found[@]}" -eq 0 ]; then
+              echo "::error title=A build is missing::No $PACKAGE $VERSION package for Python $python was downloaded from the artifacts (conda-python-$python). Nothing is uploaded."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Every planned build is here: ${pythons[*]}"
+
+      - name: Install the Anaconda client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/anaconda-client"
+          "$RUNNER_TEMP/anaconda-client/bin/python" -m pip install --quiet --disable-pip-version-check "anaconda-client==$ANACONDA_CLIENT_VERSION"
+
+      - name: Upload the packages
+        env:
+          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
+        run: |
+          # The list is made in a pipeline of its own that must succeed, and is read only after that: a find that fails
+          # after printing some names must not leave a partial list to upload. (A loop and not mapfile, which the bash of
+          # macOS does not have, so the tests can run this script there too.)
+          set -o pipefail
+          inventory="$RUNNER_TEMP/packages.txt"
+          find packages -type f -name '*.tar.bz2' | sort > "$inventory"
+          files=()
+          while IFS= read -r file; do
+            files+=("$file")
+          done < "$inventory"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error title=Nothing to upload::The artifacts of the build jobs hold no package."
+            exit 1
+          fi
+          echo "Uploading ${#files[@]} packages to https://anaconda.org/$ANACONDA_USER"
+          "$RUNNER_TEMP/anaconda-client/bin/anaconda" upload --user "$ANACONDA_USER" --skip-existing --no-progress "${files[@]}"
+
+  verify:
+    name: "Check the channel"
+    needs: [plan, build, upload]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: conda-python-*
+          merge-multiple: true
+          path: packages
+
+      - name: Check that the channel lists every uploaded file
+        env:
+          PYTHON_VERSIONS: ${{ needs.plan.outputs.python_versions }}
+        run: |
+          # The channel serves the repodata of each platform some time after an upload, so a missing file is asked
+          # again; any other problem ends the same way after the last attempt.
+          # The whole check has a budget of 12 minutes (the job has 20): no download starts and no pause is made after it
+          # is used up, and every download is bounded, so the check always ends with its own message, whatever the
+          # server does. The attempts are the retry, so curl does not retry on its own.
+          repodata="$RUNNER_TEMP/repodata"
+          deadline=$((SECONDS + 720))
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            rm -rf "$repodata"
+            mkdir -p "$repodata"
+            fetched=true
+            for folder in packages/*/; do
+              platform="$(basename "$folder")"
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                fetched=false
+                break
+              fi
+              # The first download that fails ends the attempt: the next one starts again after the pause.
+              if ! curl --fail --silent --show-error --location \
+                --connect-timeout 10 --max-time 30 \
+                --output "$repodata/$platform.json" \
+                "https://conda.anaconda.org/$ANACONDA_USER/$platform/repodata.json"; then
+                fetched=false
+                break
+              fi
+            done
+            if [ "$fetched" = true ] && python3 .github/release/conda_publish.py check-channel \
+              --packages-dir packages \
+              --repodata-dir "$repodata" \
+              --python-versions "$PYTHON_VERSIONS"; then
+              exit 0
+            fi
+            echo "Attempt $attempt of 10: the channel does not list every file yet."
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              break
+            fi
+            sleep 30
+          done
+          echo "::error title=The channel does not list the packages::Gave up after attempt $attempt of 10 (the check stops after 12 minutes at most). The repodata of https://anaconda.org/$ANACONDA_USER does not list every uploaded package. Run this workflow again: the upload skips what is there, and this check runs again."
+          exit 1
