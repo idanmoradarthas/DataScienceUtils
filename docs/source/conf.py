@@ -114,6 +114,11 @@ exclude_patterns = []
 #
 html_theme = "sphinx_rtd_theme"
 
+# The logo shown above the project name in the sidebar, and the browser tab icon. Sphinx copies both
+# into the output, so they do not have to be listed in html_static_path.
+html_logo = "_static/logo.png"
+html_favicon = "_static/favicon.ico"
+
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
