@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/idanmoradarthas/DataScienceUtils/master/docs/source/_static/logo.png" alt="Data Science Utils logo" width="220">
+</p>
+
 # Data Science Utils: Frequently Used Methods for Data Science
 
 [![License: MIT](https://img.shields.io/github/license/idanmoradarthas/DataScienceUtils)](https://opensource.org/licenses/MIT)
