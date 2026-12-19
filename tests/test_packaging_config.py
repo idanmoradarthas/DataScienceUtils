@@ -18,7 +18,7 @@ import ds_utils
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 META_YAML = (REPO_ROOT / "data-science-utils" / "meta.yaml").read_text(encoding="utf-8")
-TEST_WORKFLOW = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+CI_SCOPE = (REPO_ROOT / ".github" / "ci_scope.py").read_text(encoding="utf-8")
 
 
 def _normalize(spec: str) -> str:
@@ -140,8 +140,12 @@ def test_docs_version_falls_back_to_pyproject_when_the_package_is_not_installed(
 
 
 def test_ci_test_matrix_covers_the_classifier_python_versions():
-    """The first python-version matrix of the test workflow must be the list of classifier Python versions."""
-    match = re.search(r"python-version:\s*\[([^\]]+)\]", TEST_WORKFLOW)
-    assert match, "python-version matrix not found in .github/workflows/test.yml"
-    matrix = [value.strip().strip("\"'") for value in match.group(1).split(",")]
+    """The full test matrix in .github/ci_scope.py must cover the classifier Python versions.
+
+    The Build workflow builds its matrix dynamically from ci_scope.py, so that
+    script, not test.yml, is where the Python versions are listed.
+    """
+    match = re.search(r"_PYTHON_VERSIONS = \(([^)]+)\)", CI_SCOPE)
+    assert match, "_PYTHON_VERSIONS not found in .github/ci_scope.py"
+    matrix = [value.strip().strip("\"'") for value in match.group(1).split(",") if value.strip()]
     assert matrix == _classifier_python_versions()
