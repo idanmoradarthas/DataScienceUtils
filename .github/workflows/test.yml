@@ -30,7 +30,18 @@ jobs:
         id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 .github/ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+        run: |
+          if ! python3 .github/ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"; then
+            echo "::warning::CI scope script failed to run; falling back to full scope"
+            {
+              echo "test_mode=full"
+              echo "test_matrix=$(python3 -c 'import json; print(json.dumps([{"os": os_name, "python-version": version, "coverage": True, "mpl": True} for os_name in ("ubuntu-latest", "windows-latest", "macos-latest") for version in ("3.11", "3.12", "3.13", "3.14")]))')"
+              echo "run_skills_scripts=true"
+              echo "run_installer_windows=true"
+              echo "run_tier1=true"
+              echo "run_docs=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
 
   lint:
     name: Lint

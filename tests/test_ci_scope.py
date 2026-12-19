@@ -117,3 +117,20 @@ def test_single_matrix_is_one_cell_without_coverage_or_mpl():
 def test_skip_matrix_is_empty():
     """A skipped test job gets an empty matrix; the workflow also gates on test_mode."""
     assert ci_scope.classify(["docs/source/index.rst"])["test_matrix"] == []
+
+
+def test_workflow_fallback_matrix_matches_classifier():
+    """The inline fallback in test.yml must build the same full matrix as ci_scope.
+
+    The fallback runs only when ci_scope.py itself cannot start (deleted or syntax
+    error), so it cannot import the constants; this test keeps the copies in sync.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    for os_name in ci_scope._OPERATING_SYSTEMS:
+        assert f'"{os_name}"' in workflow
+    for version in ci_scope._PYTHON_VERSIONS:
+        assert f'"{version}"' in workflow
+    for key in ("test_mode=full", "run_skills_scripts=true", "run_installer_windows=true", "run_docs=true"):
+        assert key in workflow
+    tier1 = (REPO_ROOT / ".github" / "workflows" / "skills-tier1-pr.yml").read_text(encoding="utf-8")
+    assert "run_tier1=true" in tier1
