@@ -5,7 +5,7 @@
 #   1. Release - Write the changelog and open its pull request   (this one)
 #   2. Release - Publish to PyPI and create the release page      (release.yml; run it after this pull request is merged)
 #   3. Release - Publish the conda packages to Anaconda.org     (release-conda.yml; run it after 2)
-#   4. ...                                                       (later: the posts)
+#   4. Release - Draft the LinkedIn and Facebook posts            (release-posts.yml; run it after 2 and 3)
 #
 # Two jobs, so that the part that runs a model never has write access:
 #   draft         Ollama and the model write the notes (read-only: contents: read, no secret). The result is printed to

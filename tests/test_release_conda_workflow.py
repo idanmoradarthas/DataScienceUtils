@@ -136,12 +136,14 @@ def test_the_name_lists_it_third_and_says_what_it_does_and_when_to_run_it():
 
 
 def test_the_other_release_workflows_list_it_in_their_headers():
-    """The headers of the first two workflows show the whole chain, with this one as the third."""
+    """The headers of the first two workflows show the whole chain, with this one as the third and the posts fourth."""
     for name in ("release-notes.yml", "release.yml"):
         header = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8").split("\nname:", 1)[0]
         assert "3. Release - Publish the conda packages to Anaconda.org" in header, name
         assert "release-conda.yml" in header, name
-        assert "(later: the posts)" in header, name
+        assert "4. Release - Draft the LinkedIn and Facebook posts" in header, name
+        assert "release-posts.yml" in header, name
+        assert "later: the posts" not in header, name
         assert "(later: the conda packages" not in header, name
 
 
