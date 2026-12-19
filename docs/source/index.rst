@@ -17,7 +17,9 @@ The package is organized into these areas:
   pipelines.
 * **Strings**, **Math Utils** and **XAI**: helpers for text columns in a DataFrame, statistical values such as safe
   percentiles, and explaining model decisions.
-* **AI Coding Skills**: skills that teach AI coding assistants how to use the library.
+* **AI Coding Skills**: skills that teach AI coding assistants (Claude Code, Cursor, GitHub Copilot, Gemini CLI and
+  Antigravity) how to use the library: choosing the right function, using correct import paths and avoiding common
+  pitfalls.
 
 .. toctree::
    :maxdepth: 2
