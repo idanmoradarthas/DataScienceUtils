@@ -740,7 +740,7 @@ Pull request checks
 
 Pull requests are evaluated by dedicated automated workflows:
 
-* **Tier 1 static validation (blocking)** (``.github/workflows/skills-tier1-pr.yml``): runs ``./eval-skills.sh`` (quality check and ``tier1 --no-llm`` with SkillSpector and gitleaks) on every skill; any failure blocks the PR. Mark it as a required status check.
+* **Tier 1 static validation (blocking)** (``.github/workflows/skills-tier1-pr.yml``): runs ``./eval-skills.sh`` (quality check and ``tier1 --no-llm`` with SkillSpector and gitleaks) on every skill, when the **Determine CI scope** job (``.github/ci_scope.py``) sees a skills or Tier 1 input change; otherwise it is skipped, and a skipped job counts as success for a required status check. Any failure blocks the PR. If branch protection is enabled, mark both this job and **Determine CI scope** as required, so a scope job that fails before classifying cannot let Tier 1 be skipped unnoticed.
 * **Tier 2 similarity (blocking)** (``.github/workflows/skills-tier2-pr.yml``): Executes cross-skill embedding similarity at SkillEvaluator's default threshold (0.75). Only embeddings are used (no LLM). Any score meeting or exceeding the threshold fails the check and blocks the PR. Mark it as a required status check in the branch protection rules; never mark the advisory dedup job.
 * **Tier 2 dedup (advisory)** (``.github/workflows/skills-tier2-pr.yml``): Runs intra-skill LLM deduplication on the skills touched by the PR. A skill counts as touched when one of its files is added, modified or deleted; when the Tier 2 pipeline itself changes (the workflow, ``eval-skills-tier2.sh``, ``requirements-skills.txt`` or anything under ``.github/tier2/``), every skill is scanned so that the PR exercises the whole pipeline.
 
@@ -752,7 +752,7 @@ Pull requests are evaluated by dedicated automated workflows:
 
   The job **Tier 2 dedup (advisory)** itself stays green on findings. It goes red only when the scan could not run: Ollama or model setup, the embedding proxy or the embedding probe failed, a report is missing or incomplete, or the second judge could not run although it was needed. Findings that only one judge reported, and findings away from the changed lines, are listed in the job summary only. On pull requests from forks and Dependabot the token is read-only, so the comment and the check row are skipped and the result stays in the job summary. Because sibling functions can share headings and structure, this check is advisory and must never be made a required status check.
 
-Required status checks: **Tier 1 static validation (blocking)** and **Tier 2 similarity (blocking)**; the advisory dedup job must never be required.
+Required status checks, if branch protection is enabled: **Determine CI scope**, **Tier 1 static validation (blocking)** and **Tier 2 similarity (blocking)**; the advisory dedup job must never be required.
 
 The judges used for the advisory scan are read from ``.github/tier2/pins.env`` (``OLLAMA_LLM_MODEL``, default ``granite4.1:3b``, scans first; ``OLLAMA_LLM_ALT_MODEL``, ``phi4-mini:3.8b``, cross-checks) and each is verified against its pinned sha256 manifest digest.
 
