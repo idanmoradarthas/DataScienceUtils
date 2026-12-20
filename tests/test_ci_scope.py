@@ -145,11 +145,16 @@ def test_scope_job_names_are_unique_across_workflows():
     names = []
     for workflow_name in ("test.yml", "skills-tier1-pr.yml"):
         workflow = (REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
-        scope_names = [
-            line.split("name:", 1)[1].strip().strip("\"'")
-            for line in workflow.splitlines()
-            if "Determine" in line and "scope" in line
-        ]
+        scope_names = []
+        for line in workflow.splitlines():
+            if "Determine" not in line or "scope" not in line:
+                continue
+            value = line.split("name:", 1)[1].strip()
+            if value[:1] in "\"'":
+                value = value[1:].split(value[0], 1)[0]
+            else:
+                value = value.split(" #", 1)[0].strip()
+            scope_names.append(value)
         assert len(scope_names) == 1, workflow_name
         names.extend(scope_names)
     assert len(set(names)) == len(names), names
