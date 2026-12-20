@@ -137,6 +137,26 @@ def test_workflow_fallback_matrix_matches_classifier():
     assert "run_tier1=true" in tier1
 
 
+def _yaml_scalar(value):
+    """Decode a one-line YAML scalar: quoted forms and trailing comments."""
+    value = value.strip()
+    if value[:1] == '"':
+        return json.JSONDecoder().raw_decode(value)[0]
+    if value[:1] == "'":
+        chars, index = [], 1
+        while index < len(value):
+            if value[index] == "'":
+                if value[index + 1 : index + 2] == "'":
+                    chars.append("'")
+                    index += 2
+                    continue
+                break
+            chars.append(value[index])
+            index += 1
+        return "".join(chars)
+    return value.split(" #", 1)[0].strip()
+
+
 def test_scope_job_names_are_unique_across_workflows():
     """Each workflow's scope job needs its own check name.
 
@@ -150,14 +170,25 @@ def test_scope_job_names_are_unique_across_workflows():
         for line in workflow.splitlines():
             if "Determine" not in line or "scope" not in line:
                 continue
-            value = line.split("name:", 1)[1].strip()
-            if value[:1] == '"':
-                value = json.JSONDecoder().raw_decode(value)[0]
-            elif value[:1] == "'":
-                value = value[1:].split("'", 1)[0].replace("''", "'")
-            else:
-                value = value.split(" #", 1)[0].strip()
-            scope_names.append(value)
+            scope_names.append(_yaml_scalar(line.split("name:", 1)[1]))
         assert len(scope_names) == 1, workflow_name
         names.extend(scope_names)
     assert len(set(names)) == len(names), names
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "Determine Tier 1 scope",
+        "Determine Tier 1 scope # required check",
+        '"Determine Tier 1 scope"',
+        '"Determine Tier\\u00201 scope"',
+        "'Determine Tier 1 scope'",
+    ],
+)
+def test_yaml_scalar_decodes_equivalent_names(declaration):
+    assert _yaml_scalar(declaration) == "Determine Tier 1 scope"
+
+
+def test_yaml_scalar_decodes_doubled_apostrophe():
+    assert _yaml_scalar("'Determine Tier 1''s scope'") == "Determine Tier 1's scope"
