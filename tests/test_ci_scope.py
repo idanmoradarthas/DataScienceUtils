@@ -1,6 +1,7 @@
 """Tests for .github/ci_scope.py, the classifier that scopes CI jobs by changed files."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -150,8 +151,10 @@ def test_scope_job_names_are_unique_across_workflows():
             if "Determine" not in line or "scope" not in line:
                 continue
             value = line.split("name:", 1)[1].strip()
-            if value[:1] in "\"'":
-                value = value[1:].split(value[0], 1)[0]
+            if value[:1] == '"':
+                value = json.JSONDecoder().raw_decode(value)[0]
+            elif value[:1] == "'":
+                value = value[1:].split("'", 1)[0].replace("''", "'")
             else:
                 value = value.split(" #", 1)[0].strip()
             scope_names.append(value)
