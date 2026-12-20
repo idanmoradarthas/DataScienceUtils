@@ -187,8 +187,10 @@ def test_scope_job_names_are_unique_across_workflows():
     ],
 )
 def test_yaml_scalar_decodes_equivalent_names(declaration):
+    """Equivalent YAML spellings of one name decode identically."""
     assert _yaml_scalar(declaration) == "Determine Tier 1 scope"
 
 
 def test_yaml_scalar_decodes_doubled_apostrophe():
+    """A doubled apostrophe inside single quotes decodes to one."""
     assert _yaml_scalar("'Determine Tier 1''s scope'") == "Determine Tier 1's scope"
