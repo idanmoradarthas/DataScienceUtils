@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   changes:
-    name: Determine CI scope
+    name: Determine Tier 1 scope
     runs-on: ubuntu-latest
     outputs:
       run_tier1: ${{ steps.scope.outputs.run_tier1 }}

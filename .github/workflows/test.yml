@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   changes:
-    name: Determine CI scope
+    name: Determine Build scope
     runs-on: ubuntu-latest
     outputs:
       test_mode: ${{ steps.scope.outputs.test_mode }}

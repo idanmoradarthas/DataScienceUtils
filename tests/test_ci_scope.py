@@ -134,3 +134,22 @@ def test_workflow_fallback_matrix_matches_classifier():
         assert key in workflow
     tier1 = (REPO_ROOT / ".github" / "workflows" / "skills-tier1-pr.yml").read_text(encoding="utf-8")
     assert "run_tier1=true" in tier1
+
+
+def test_scope_job_names_are_unique_across_workflows():
+    """Each workflow's scope job needs its own check name.
+
+    Required status checks are matched by name, so Build and Tier 1 reporting
+    the same scope check name would make the result ambiguous.
+    """
+    names = []
+    for workflow_name in ("test.yml", "skills-tier1-pr.yml"):
+        workflow = (REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+        scope_names = [
+            line.split("name:", 1)[1].strip()
+            for line in workflow.splitlines()
+            if "Determine" in line and "scope" in line
+        ]
+        assert len(scope_names) == 1, workflow_name
+        names.extend(scope_names)
+    assert len(set(names)) == len(names), names
