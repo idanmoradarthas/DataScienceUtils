@@ -42,6 +42,12 @@ INSTALL_ROUTES = (
 TAG = re.compile(r"^v?\d+\.\d+\.\d+$")
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
 MAX_NOTE_CHARS = 2000
+# The tags that give the pack its structure. The checks read the pack by these tags (the first one wins), so no text
+# that goes into the pack may contain one: the notes of a release or the maintainer's note could otherwise stand in for
+# the install commands or the links that the checks approve.
+PACK_TAG = re.compile(
+    r"</?(?:release|about_the_package|how_to_install|maintainer_note|links_to_use|task)\b", re.IGNORECASE
+)
 GH_FIELDS = "name,tagName,body,url,isDraft,isPrerelease"
 GH_TIMEOUT_SECONDS = 120
 
@@ -199,13 +205,19 @@ def install_text(root: Path) -> str:
     return "\n\n".join([plain(intro), *routes])
 
 
+def _reject_pack_tags(text: str, what: str) -> None:
+    """Raise when ``text`` has a tag that the pack uses for its own structure."""
+    found = PACK_TAG.search(text)
+    if found:
+        raise PostContextError(f"{what} must not contain the tag {found.group(0)}> (the context pack uses it)")
+
+
 def clean_note(note: str | None) -> str:
     """Return the maintainer's note ready for the pack (empty when there is none); refuse one that cannot be used."""
     text = _text(note)
     if len(text) > MAX_NOTE_CHARS:
         raise PostContextError(f"the maintainer note has {len(text)} characters; the limit is {MAX_NOTE_CHARS}")
-    if re.search(r"</?maintainer_note", text, re.IGNORECASE):
-        raise PostContextError("the maintainer note must not contain the tag <maintainer_note>")
+    _reject_pack_tags(text, "the maintainer note")
     return text
 
 
@@ -219,8 +231,13 @@ def build_pack(
 ) -> str:
     """Return the context pack of ``release``; the files of the documentation are read from ``root``."""
     note_text = clean_note(note)
+    _reject_pack_tags(release.title, "the release title")
+    _reject_pack_tags(release.body, "the release notes")
     note_block = f"\n<maintainer_note>\n{note_text}\n</maintainer_note>\n" if note_text else ""
     release_url = release.url or f"{repo_url}/releases/tag/{release.tag}"
+    about, install = about_text(root), install_text(root)
+    _reject_pack_tags(about, f"{INDEX_FILE.as_posix()}")
+    _reject_pack_tags(install, f"{INSTALL_FILE.as_posix()}")
     return f"""<release version="{release.version}">
 Title: {release.title}
 Tag: {release.tag}
@@ -229,11 +246,11 @@ Tag: {release.tag}
 </release>
 
 <about_the_package>
-{about_text(root)}
+{about}
 </about_the_package>
 
 <how_to_install>
-{install_text(root)}
+{install}
 </how_to_install>
 {note_block}
 <links_to_use>

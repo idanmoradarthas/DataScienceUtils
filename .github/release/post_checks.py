@@ -42,12 +42,17 @@ ASK = re.compile(
     r"(please|kindly)?\s*(like|star|share|follow)\b[^.\n]{0,25}\b(this|post|repo|us|project)\b", re.IGNORECASE
 )
 PACKAGE_WORDS = ("Data Science Utils", "data-science-utils", "ds_utils")
+# The name of the package on PyPI and Anaconda: a command that does not carry it installs something else (a dependency).
+PACKAGE_DISTRIBUTION = "data-science-utils"
 CODE_NAME = re.compile(r"\b(?:ds_utils(?:\.\w+)*|[a-z]+_[a-z_]+)\b")
-# Words that tell a reader that something breaks or must be done differently; one of them has to come before the
-# install instructions when the release page lists breaking changes.
+# Words that tell a reader that something breaks or must be done differently; one of them (as a whole word) has to come
+# before the install instructions when the release page lists breaking changes. A word such as "requires" is left out:
+# a highlight like "requires Python 3.11" says nothing about a break.
 BREAKING_WORDS = (
     "breaking",
+    "break",
     "breaks",
+    "broken",
     "no longer",
     "drops",
     "dropped",
@@ -55,7 +60,6 @@ BREAKING_WORDS = (
     "removes",
     "moved",
     "renamed",
-    "requires",
     "importerror",
 )
 # Phrases that readers recognize as generated text (posts with them get fewer reactions).
@@ -112,6 +116,15 @@ def _route(command: str) -> str:
     return ROUTE_OF[command.split()[0]]
 
 
+def _installs_package(command: str) -> bool:
+    """Return whether ``command`` installs the package itself: an installer script, or a command that names it.
+
+    The installation page also has commands for an optional dependency (``conda install conda-forge::...``): such a
+    command is a valid line of the context, but it does not make the route of the package shown.
+    """
+    return _route(command) == "installer" or PACKAGE_DISTRIBUTION in command
+
+
 def _urls(text: str) -> set[str]:
     """Return the links of ``text`` without the punctuation that ends a sentence."""
     return {url.rstrip(".,;:!?") for url in URL.findall(text)}
@@ -152,10 +165,16 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
         bool(post_commands) and all(command in install_lines for command in post_commands),
         f"{len(post_commands)} command lines",
     )
-    wanted = {command.split()[0] for command in install_lines}
-    shown = {command.split()[0] for command in post_commands}
-    check("every install route of the context is shown", wanted <= shown, f"missing {sorted(wanted - shown)}")
-    context_routes, post_routes = _routes_in_order(context_commands), _routes_in_order(post_commands)
+    package_commands = [command for command in context_commands if _installs_package(command)]
+    shown_commands = [command for command in post_commands if _installs_package(command)]
+    wanted = {command.split()[0] for command in package_commands}
+    shown = {command.split()[0] for command in shown_commands}
+    check(
+        "every install route of the context is shown (with a command that installs the package)",
+        wanted <= shown,
+        f"missing {sorted(wanted - shown)}",
+    )
+    context_routes, post_routes = _routes_in_order(package_commands), _routes_in_order(shown_commands)
     check(
         "install routes in the order of the context (the preferred route first)",
         post_routes == [route for route in context_routes if route in post_routes]
@@ -192,33 +211,36 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     unknown_names = sorted(name for name in set(CODE_NAME.findall(post)) if name not in prompt)
     check("code names all appear in the prompt", not unknown_names, f"missing {unknown_names}")
 
-    # Shape: the opening, the closing question, breaking changes before the install instructions, the highlights.
-    opening = lines[0]
-    version = re.search(r'<release version="([^"]+)"', prompt)
-    leading = [*PACKAGE_WORDS, *([version.group(1)] if version else [])]
-    check(
-        "hook: the opening line does not carry the package name or version",
-        not any(word.lower() in opening.lower() for word in leading),
-        opening[:120],
-    )
+    # Shape: the opening (LinkedIn), the closing question, breaking changes before the install instructions, the
+    # highlights (LinkedIn). The opening and the number of highlights are rules of the LinkedIn task block only.
+    if platform == "linkedin":
+        opening = lines[0]
+        version = re.search(r'<release version="([^"]+)"', prompt)
+        leading = [*PACKAGE_WORDS, *([version.group(1)] if version else [])]
+        check(
+            "hook: the opening line does not carry the package name or version",
+            not any(word.lower() in opening.lower() for word in leading),
+            opening[:120],
+        )
     check(
         "closing line is exactly one question",
         lines[-1].rstrip().endswith("?") and lines[-1].count("?") == 1,
         f"{post.count('?')} question marks in the whole post",
     )
     release_page = section(prompt, "release")
-    if re.search(r"^#{2,4}\s*Breaking Changes\b", release_page, re.IGNORECASE | re.MULTILINE):
+    if re.search(r"^(?:#{1,4}\s*|\*\*\s*)Breaking Changes\b", release_page, re.IGNORECASE | re.MULTILINE):
         first_command = min((post.find(command) for command in post_commands if command in post), default=len(post))
         before = post[:first_command].lower()
         check(
             "breaking changes are said before the install instructions",
-            any(word in before for word in BREAKING_WORDS),
+            bool(post_commands) and any(re.search(rf"\b{re.escape(word)}\b", before) for word in BREAKING_WORDS),
             "the release page lists breaking changes",
         )
     else:
         check("breaking changes are said before the install instructions", True, "the release page lists none")
-    bullets = [line for line in lines if BULLET.match(line)]
-    check(f"at most {MAX_HIGHLIGHTS} highlights", len(bullets) <= MAX_HIGHLIGHTS, f"{len(bullets)} bullet lines")
+    if platform == "linkedin":
+        bullets = [line for line in lines if BULLET.match(line)]
+        check(f"at most {MAX_HIGHLIGHTS} highlights", len(bullets) <= MAX_HIGHLIGHTS, f"{len(bullets)} bullet lines")
 
     # Tone: no asks for likes and stars, none of the phrases of generated text.
     ask = ASK.search(post)

@@ -3,7 +3,8 @@
 The context pack (built by ``post_context.py``) and the task block of the platform (``post_prompts.py``) are one user
 message; the model answers with the text of the post, nothing else. Each post is checked by code (``post_checks.py``)
 against the message it was written from. A failed check is a warning in the log, never a rewrite, and the model gets no
-second try: what it wrote first is what the maintainer and, in the comparison of the models, the judges see.
+second try at writing: what it wrote first is what the maintainer and, in the comparison of the models, the judges see.
+(The shared client repeats a request only when the server rejects the thinking flag, before anything is written.)
 
 The posts are printed to the log between marker lines, together with the checks and the numbers of the run (tokens,
 speeds, context window). Files are written to ``--out-dir`` (the exact message of each platform, the post, the run
@@ -19,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+from secrets import token_hex
 import sys
 import time
 from typing import Any
@@ -53,6 +55,28 @@ def clean_post(text: str) -> str:
     text = re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
     fenced = re.fullmatch(r"```[A-Za-z]*\n(.*?)\n```", text, re.DOTALL)
     return fenced.group(1).strip() if fenced else text
+
+
+def emit(text: str) -> None:
+    """Print ``text`` to standard output; on GitHub Actions, workflow commands inside it are switched off.
+
+    The text holds what the model wrote. A line of it that starts with ``::`` (``::error::``, ``::add-mask::``) would
+    be run by the runner as a workflow command, so the whole block is printed between ``stop-commands`` lines with a
+    random token that the model cannot know. Elsewhere (a local run) the text is printed as it is.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        print(text)
+        return
+    stop = token_hex(16)
+    print(f"::stop-commands::{stop}")
+    print(text)
+    print(f"::{stop}::", flush=True)
+
+
+def _fence_for(text: str) -> str:
+    """Return a Markdown code fence that no run of backticks in ``text`` can close."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(4, longest + 1)
 
 
 def release_header(pack_text: str) -> tuple[str, str]:
@@ -120,8 +144,8 @@ def write_post(
 ) -> tuple[str, dict[str, Any], list[PostCheck]]:
     """Ask the model for the post of ``platform``; return the post, the numbers of the request and the check results.
 
-    A request that fails (the server, the time limit) gives an empty post and an ``error`` in the report; the checks
-    then hold the one result that says so, because there is nothing else to check.
+    A request that fails (the server, the time limit) or an answer without any text gives an empty post and an
+    ``error`` in the report; the checks then hold the one result that says so, because there is nothing else to check.
     """
     name = PLATFORM_NAMES[platform]
     report: dict[str, Any] = {"platform": platform, "prompt_estimate_tokens": estimate_tokens(message)}
@@ -147,6 +171,15 @@ def write_post(
         output_tokens_per_second=round(result.output_tokens_per_second, 1),
         thinking_characters=len(result.thinking),
     )
+    if not post:
+        cut = (
+            f" (cut off at the limit of {num_predict} tokens: thinking may have used them)"
+            if result.done_reason == "length"
+            else ""
+        )
+        report["error"] = f"the model answered with no text{cut}"
+        log(f"error: {report['error']}")
+        return "", report, [PostCheck(False, f"the {name} post was written", str(report["error"]))]
     checks = check_post(post, platform, message)
     characters, words = counted_length(post, set(install_commands(message)))
     report.update(characters=len(post), words=len(post.split()), counted_characters=characters, counted_words=words)
@@ -219,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     reports: dict[str, dict[str, Any]] = {}
     checks: dict[str, list[PostCheck]] = {}
     for platform, message in messages.items():
+        (args.out_dir / f"{platform}.md").unlink(missing_ok=True)  # a failed attempt must not leave an older draft
         posts[platform], reports[platform], checks[platform] = write_post(
             client, message, platform, num_ctx=args.num_ctx, num_predict=args.num_predict, deadline=deadline
         )
@@ -277,10 +311,11 @@ def main(argv: list[str] | None = None) -> int:
     for platform in platforms:
         out += [f"{PLATFORM_NAMES[platform]}:", *(f"  {check}" for check in checks[platform])]
     out += ["===== RUN =====", *run_lines, "===== END ====="]
-    print("\n".join(out))
+    emit("\n".join(out))
     summary = [f"### Release posts for {tag} ({args.model})", f"**Release title:** {title}", ""]
     for platform in platforms:
-        summary += [f"#### {PLATFORM_NAMES[platform]}", "````text", posts[platform] or "(no post)", "````", ""]
+        fence = _fence_for(posts[platform])
+        summary += [f"#### {PLATFORM_NAMES[platform]}", f"{fence}text", posts[platform] or "(no post)", fence, ""]
         summary += [f"- {check}" for check in checks[platform]] + [""]
     summary += [f"- {line}" for line in run_lines]
     _write_summary("\n".join(summary))
