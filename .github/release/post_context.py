@@ -44,9 +44,11 @@ REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
 MAX_NOTE_CHARS = 2000
 # The tags that give the pack its structure. The checks read the pack by these tags (the first one wins), so no text
 # that goes into the pack may contain one: the notes of a release or the maintainer's note could otherwise stand in for
-# the install commands or the links that the checks approve.
+# the install commands or the links that the checks approve. The name must be followed by a space, ``/``, ``>`` or the
+# end of the text: that is the rule of ``post_checks.section``, which reads a longer name (``<links_to_use_extra>``) as
+# another tag, so the text that holds one is harmless and is not refused.
 PACK_TAG = re.compile(
-    r"</?(?:release|about_the_package|how_to_install|maintainer_note|links_to_use|task)\b", re.IGNORECASE
+    r"</?(?:release|about_the_package|how_to_install|maintainer_note|links_to_use|task)(?=[\s/>]|$)", re.IGNORECASE
 )
 GH_FIELDS = "name,tagName,body,url,isDraft,isPrerelease"
 GH_TIMEOUT_SECONDS = 120

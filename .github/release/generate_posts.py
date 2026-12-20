@@ -229,6 +229,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    # Whatever happens next (the server is not ready, a request fails), the folder must not hold the results of an
+    # earlier run for the platforms of this one. The context pack, the release data and the messages are not results.
+    for platform in platforms:
+        (args.out_dir / f"{platform}.md").unlink(missing_ok=True)
+    (args.out_dir / "run_report.json").unlink(missing_ok=True)
+
     client = OllamaClient(
         args.model,
         host=args.host,
@@ -252,7 +258,6 @@ def main(argv: list[str] | None = None) -> int:
     reports: dict[str, dict[str, Any]] = {}
     checks: dict[str, list[PostCheck]] = {}
     for platform, message in messages.items():
-        (args.out_dir / f"{platform}.md").unlink(missing_ok=True)  # a failed attempt must not leave an older draft
         posts[platform], reports[platform], checks[platform] = write_post(
             client, message, platform, num_ctx=args.num_ctx, num_predict=args.num_predict, deadline=deadline
         )

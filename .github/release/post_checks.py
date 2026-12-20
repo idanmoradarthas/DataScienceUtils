@@ -91,8 +91,12 @@ class PostCheck:
 
 
 def section(prompt: str, tag: str) -> str:
-    """Return the text between ``<tag ...>`` and ``</tag>`` of the prompt (empty when there is none)."""
-    found = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", prompt, re.DOTALL)
+    """Return the text between ``<tag ...>`` and ``</tag>`` of the prompt (empty when there is none).
+
+    The tag name must match exactly: ``<links_to_use_extra>`` is not ``<links_to_use>``. Attributes are allowed on the
+    opening tag (``<release version="1.1.0">``). The context builder refuses the same tags in the text it takes in.
+    """
+    found = re.search(rf"<{tag}(?:\s[^>]*)?>(.*?)</{tag}\s*>", prompt, re.DOTALL)
     return found.group(1) if found else ""
 
 
