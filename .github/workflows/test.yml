@@ -1,20 +1,73 @@
 name: Build
 
+# Pushes to master and pull requests only: a push to a PR branch is covered by
+# the pull_request synchronize event, so Build no longer runs twice per commit.
 on:
   push:
+    branches: [master]
   pull_request:
-    types: [ opened, reopened ]
+    types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Determine Build scope
+    runs-on: ubuntu-latest
+    outputs:
+      test_mode: ${{ steps.scope.outputs.test_mode }}
+      test_matrix: ${{ steps.scope.outputs.test_matrix }}
+      run_skills_scripts: ${{ steps.scope.outputs.run_skills_scripts }}
+      run_installer_windows: ${{ steps.scope.outputs.run_installer_windows }}
+      run_docs: ${{ steps.scope.outputs.run_docs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! python3 .github/ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"; then
+            echo "::warning::CI scope script failed to run; falling back to full scope"
+            {
+              echo "test_mode=full"
+              echo "test_matrix=$(python3 -c 'import json; print(json.dumps([{"os": os_name, "python-version": version, "coverage": True, "mpl": True} for os_name in ("ubuntu-latest", "windows-latest", "macos-latest") for version in ("3.11", "3.12", "3.13", "3.14")]))')"
+              echo "run_skills_scripts=true"
+              echo "run_installer_windows=true"
+              echo "run_tier1=true"
+              echo "run_docs=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Run Ruff Formatter Check
+        run: uvx ruff format --check .
+
+      - name: Run Ruff Linter
+        run: uvx ruff check .
+
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.test_mode != 'skip'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
-        python-version: [ "3.11", "3.12", "3.13", "3.14" ]
+        include: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -64,14 +117,27 @@ jobs:
           print(f'Matplotlib: {v}, FreeType: {ft2font.__freetype_version__}, Build: {ft2font.__freetype_build_type__}')
           "
 
+      # Full cells compare baseline images and measure coverage; the single
+      # cell (skills/installer changes) runs the suite without either. Without
+      # --mpl, pytest-mpl still runs the image tests but skips comparison.
       - name: Run tests
+        if: matrix.coverage
         run: uv run pytest --mpl --cov-config=.coveragerc --cov=ds_utils --cov-report=xml -n auto
         env:
           PYTHONPATH: "."
           OMP_NUM_THREADS: "1"
           DISPLAY: ":99"
 
+      - name: Run tests (single cell)
+        if: ${{ !matrix.coverage }}
+        run: uv run pytest -n auto
+        env:
+          PYTHONPATH: "."
+          OMP_NUM_THREADS: "1"
+          DISPLAY: ":99"
+
       - name: Upload coverage to Codecov
+        if: matrix.coverage
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -79,13 +145,9 @@ jobs:
           flags: ${{ matrix.os }}-python-${{ matrix.python-version }}
           fail_ci_if_error: true
 
-      - name: Run Ruff Formatter Check
-        run: uvx ruff format --check .
-
-      - name: Run Ruff Linter
-        run: uvx ruff check .
-
   skills-scripts-test:
+    needs: changes
+    if: needs.changes.outputs.run_skills_scripts == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -131,6 +193,8 @@ jobs:
           REQUIRE_REAL_EVALUATOR: ${{ runner.os == 'Linux' && '1' || '0' }}
 
   skills-installer-windows:
+    needs: changes
+    if: needs.changes.outputs.run_installer_windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -228,3 +292,25 @@ jobs:
           } finally {
               Stop-Process -Id $serverProcess.Id -Force -ErrorAction SilentlyContinue
           }
+
+  docs:
+    name: Docs
+    needs: changes
+    if: needs.changes.outputs.run_docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Mirror .readthedocs.yaml: latest Python, docs requirements, package.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Install documentation dependencies
+        run: |
+          pip install -r requirements-docs.txt
+          pip install .
+
+      - name: Build documentation
+        run: sphinx-build -W --keep-going -b html docs/source docs/build/html
