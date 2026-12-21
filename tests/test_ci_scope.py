@@ -133,6 +133,8 @@ def test_workflow_fallback_matrix_matches_classifier():
         assert f'"{version}"' in workflow
     for key in ("test_mode=full", "run_skills_scripts=true", "run_installer_windows=true", "run_docs=true"):
         assert key in workflow
+    assert '"coverage": True, "mpl": True' in workflow
+    assert all(cell["coverage"] and cell["mpl"] for cell in ci_scope.everything("test")["test_matrix"])
     tier1 = (REPO_ROOT / ".github" / "workflows" / "skills-tier1-pr.yml").read_text(encoding="utf-8")
     assert "run_tier1=true" in tier1
 
