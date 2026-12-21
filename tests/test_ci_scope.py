@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -127,14 +128,16 @@ def test_workflow_fallback_matrix_matches_classifier():
     error), so it cannot import the constants; this test keeps the copies in sync.
     """
     workflow = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
-    for os_name in ci_scope._OPERATING_SYSTEMS:
-        assert f'"{os_name}"' in workflow
-    for version in ci_scope._PYTHON_VERSIONS:
-        assert f'"{version}"' in workflow
+    fallback = re.search(r"test_matrix=.*", workflow).group(0)
+    sequences = re.findall(r"for \w+ in \(([^)]*)\)", fallback)
+    assert len(sequences) == 2, fallback
+    fallback_os = re.findall(r'"([^"]+)"', sequences[0])
+    fallback_python = re.findall(r'"([^"]+)"', sequences[1])
+    assert fallback_os == list(ci_scope._OPERATING_SYSTEMS)
+    assert fallback_python == list(ci_scope._PYTHON_VERSIONS)
+    assert '"coverage": True, "mpl": True' in fallback
     for key in ("test_mode=full", "run_skills_scripts=true", "run_installer_windows=true", "run_docs=true"):
         assert key in workflow
-    assert '"coverage": True, "mpl": True' in workflow
-    assert all(cell["coverage"] and cell["mpl"] for cell in ci_scope.everything("test")["test_matrix"])
     tier1 = (REPO_ROOT / ".github" / "workflows" / "skills-tier1-pr.yml").read_text(encoding="utf-8")
     assert "run_tier1=true" in tier1
 
