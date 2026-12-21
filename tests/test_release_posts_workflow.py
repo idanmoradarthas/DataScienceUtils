@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -290,3 +292,23 @@ def test_the_actions_are_the_versions_of_the_other_release_workflows():
     assert used == {"actions/checkout@v7", "actions/setup-python@v7", "actions/upload-artifact@v7"}
     notes = (WORKFLOWS / "release-notes.yml").read_text(encoding="utf-8")
     assert used <= set(re.findall(r"uses: (\S+@\S+)", notes))
+
+
+def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
+    """The step that replays the log of the Ollama server shows a line that starts with ``::`` as ``: :``."""
+    step = _step("Show what the Ollama server reported")
+    command = re.search(r"\| sed -E '([^']+)'", step)
+    assert command, step
+    assert command.group(1) == "s/^[[:space:]]*::/: :/"
+    # The filter comes after the lines are picked and cut, so no later command can bring a raw line back.
+    assert step.index("tail -n 60") < step.index("sed -E")
+    sed = shutil.which("sed")
+    if sed:  # the three operating systems of the tests do not all ship one
+        shown = subprocess.run(
+            [sed, "-E", command.group(1)],
+            input="::error::x\n  ::add-mask::y\nlayers :: ok\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert shown == ": :error::x\n: :add-mask::y\nlayers :: ok\n"

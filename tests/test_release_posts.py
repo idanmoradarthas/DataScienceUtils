@@ -842,6 +842,54 @@ def test_the_posts_are_printed_between_stop_commands_lines_on_github_actions(
     assert "::error::injected" in (tmp_path / "on" / "linkedin.md").read_text(encoding="utf-8")
 
 
+def test_diagnostics_cannot_start_a_workflow_command(capsys: pytest.CaptureFixture[str]):
+    """The text of an error of the server goes to the log of the job: a line that starts with ``::`` is defanged."""
+    assert (
+        gp.defang("::error::x\n  ::add-mask::y\nfine :: here\n::") == ": :error::x\n  : :add-mask::y\nfine :: here\n: :"
+    )
+    gp.log("failed\n::error::injected")
+    assert capsys.readouterr().err == "failed\n: :error::injected\n"
+
+
+def test_an_error_text_of_the_server_cannot_start_a_workflow_command(
+    pack: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """A multiline error of the server reaches the log as text, whatever its lines start with."""
+
+    def failing(_payload: dict, _server: fo.FakeOllama) -> dict:
+        raise fo.HttpFailure(500, "the runner crashed\n::error::injected\n::add-mask::secret")
+
+    with fo.FakeOllama(failing) as server:
+        assert _run(_write_pack(tmp_path, pack), tmp_path / "out", "--platform", "facebook", host=server.host) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert any("the runner crashed" in line for line in lines)
+    assert any("injected" in line for line in lines)  # the text is still there: only its first characters change
+    assert not [line for line in lines if line.lstrip().startswith("::")]
+
+
+def test_the_job_summary_shows_what_a_check_found_as_code_and_never_as_markup(
+    pack: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The opening line of a post is echoed by a check: in the summary it must not render as a link or a heading."""
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    opening = "[Which chart do you draw](https://evil.example/x) by hand? <b>bold</b> `tick`"
+    post = _replace(good_post(pack, "linkedin"), "Which of your charts do you still draw by hand?", opening)
+    with fo.FakeOllama(_answering(pack, linkedin=post)) as server:
+        assert _run(_write_pack(tmp_path, pack), tmp_path / "out", "--platform", "linkedin", host=server.host) == 0
+    lines = summary.read_text(encoding="utf-8").splitlines()
+    hook = next(line for line in lines if line.startswith("- OK hook:"))
+    assert hook.endswith(f": `` {opening} ``")  # the opening holds a backtick, so the span has two
+    urls = next(line for line in lines if line.startswith("- WARN links: only the given URLs"))
+    assert re.search(r": ` found \[.*'https://evil\.example/x.*\] `$", urls)
+    # Outside the fenced post, the text of the post appears only in list items of the checks (inside code spans).
+    unfenced = re.sub(r"^(`{4,})text$.*?^\1$", "", "\n".join(lines), flags=re.MULTILINE | re.DOTALL).splitlines()
+    assert [line for line in unfenced if "evil.example" in line and not line.startswith("- ")] == []
+    assert any("evil.example" in line for line in unfenced)  # the check lines were not lost with the fence
+    assert gp._code_span("two\nlines `with` ticks") == "`` two lines `with` ticks ``"
+    assert gp._code_span("plain") == "` plain `"
+
+
 def test_the_token_that_ends_the_guard_is_new_for_every_run(
     pack: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -934,14 +982,34 @@ def test_a_server_that_is_not_ready_leaves_no_result_of_an_earlier_run(pack: str
     assert {"facebook.md", "context_pack.md", "prompt_linkedin.md"} <= names  # not results of this run: they stay
 
 
+@pytest.mark.parametrize("case", ["not a pack", "window too small"])
+def test_a_setup_error_before_the_server_leaves_no_result_of_an_earlier_run(pack: str, tmp_path: Path, case: str):
+    """The cleanup is the first thing a run does: an unreadable pack or a message that does not fit leaves no draft."""
+    out = tmp_path / "out"
+    pack_file = _write_pack(tmp_path, pack)
+    with fo.FakeOllama(_answering(pack)) as server:
+        assert _run(pack_file, out, host=server.host) == 0
+    extra: tuple[str, ...] = ()
+    if case == "not a pack":
+        pack_file = _write_pack(tmp_path, "just some text")
+    else:
+        extra = ("--num-ctx", "1000")
+    assert _run(pack_file, out, *extra) == 2
+    names = {path.name for path in out.iterdir()}
+    assert not {"linkedin.md", "facebook.md", "run_report.json"} & names
+    assert "prompt_linkedin.md" in names  # a message is not a result: it stays
+
+
 def test_a_dry_run_keeps_the_results_of_an_earlier_run(pack: str, tmp_path: Path):
     """A dry run only sizes and writes the messages, so it removes no draft."""
     out = tmp_path / "out"
     pack_file = _write_pack(tmp_path, pack)
     with fo.FakeOllama(_answering(pack)) as server:
         assert _run(pack_file, out, host=server.host) == 0
+    results = ("linkedin.md", "facebook.md", "run_report.json")
+    before = {name: (out / name).read_bytes() for name in results}
     assert _run(pack_file, out, "--dry-run") == 0
-    assert {"linkedin.md", "facebook.md", "run_report.json"} <= {path.name for path in out.iterdir()}
+    assert {name: (out / name).read_bytes() for name in results} == before
 
 
 def test_dry_run_writes_the_messages_and_needs_no_server(pack: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]):

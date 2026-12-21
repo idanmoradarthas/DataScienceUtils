@@ -45,9 +45,18 @@ OLLAMA_SERVER_SETTINGS = (
 )
 
 
+def defang(text: str) -> str:
+    """Return ``text`` with no line that Actions would run as a workflow command (one that starts with ``::``)."""
+    return re.sub(r"(?m)^(\s*)::", r"\1: :", text)
+
+
 def log(message: str) -> None:
-    """Write a progress line to standard error (standard output carries the result)."""
-    print(message, file=sys.stderr, flush=True)
+    """Write a progress line to standard error (standard output carries the result).
+
+    A message can hold text of the server (an error that the shared client passes on), so a line that starts with
+    ``::`` is changed to ``: :`` and cannot act as a workflow command in the log of the job.
+    """
+    print(defang(message), file=sys.stderr, flush=True)
 
 
 def clean_post(text: str) -> str:
@@ -71,6 +80,18 @@ def emit(text: str) -> None:
     print(f"::stop-commands::{stop}")
     print(text)
     print(f"::{stop}::", flush=True)
+
+
+def _code_span(text: str) -> str:
+    """Return ``text`` on one line as a Markdown code span, so that the job summary shows it and never renders it."""
+    flat = " ".join(text.split())
+    ticks = "`" * (max((len(run) for run in re.findall(r"`+", flat)), default=0) + 1)
+    return f"{ticks} {flat} {ticks}"
+
+
+def _summary_check(check: PostCheck) -> str:
+    """Return one line of the job summary for ``check``: its own text, and what was found (text of the post) as code."""
+    return f"- {'OK' if check.ok else 'WARN'} {check.text}" + (f": {_code_span(check.detail)}" if check.detail else "")
 
 
 def _fence_for(text: str) -> str:
@@ -200,6 +221,15 @@ def write_post(
 def main(argv: list[str] | None = None) -> int:
     """Run the generator and return a process exit code (0 ok, 1 model failure, 2 setup error, 3 strict warnings)."""
     args = build_parser().parse_args(argv)
+    platforms = PLATFORMS if args.platform == "both" else (args.platform,)
+    if not args.dry_run:
+        # A run starts clean. Whatever happens next (a pack that cannot be read, a message that does not fit, a server
+        # that is not ready, a failed request), the folder must not hold the results of an earlier run for the
+        # platforms of this one. The context pack, the release data and the messages are not results. A dry run
+        # writes no result, so it removes none.
+        for platform in platforms:
+            (args.out_dir / f"{platform}.md").unlink(missing_ok=True)
+        (args.out_dir / "run_report.json").unlink(missing_ok=True)
     try:
         pack_text = args.pack_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -208,7 +238,6 @@ def main(argv: list[str] | None = None) -> int:
     if "<release " not in pack_text or "<links_to_use>" not in pack_text:
         log("error: the file is not a context pack (no <release> and <links_to_use>); build it with post_context.py")
         return 2
-    platforms = PLATFORMS if args.platform == "both" else (args.platform,)
     messages = {platform: user_message(pack_text, platform) for platform in platforms}
     sizes = {platform: estimate_tokens(message) for platform, message in messages.items()}
     largest = max(sizes.values())
@@ -228,12 +257,6 @@ def main(argv: list[str] | None = None) -> int:
             f"dry run: messages of ~{largest} tokens at most (context window {args.num_ctx}); files in {args.out_dir}"
         )
         return 0
-
-    # Whatever happens next (the server is not ready, a request fails), the folder must not hold the results of an
-    # earlier run for the platforms of this one. The context pack, the release data and the messages are not results.
-    for platform in platforms:
-        (args.out_dir / f"{platform}.md").unlink(missing_ok=True)
-    (args.out_dir / "run_report.json").unlink(missing_ok=True)
 
     client = OllamaClient(
         args.model,
@@ -321,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     for platform in platforms:
         fence = _fence_for(posts[platform])
         summary += [f"#### {PLATFORM_NAMES[platform]}", f"{fence}text", posts[platform] or "(no post)", fence, ""]
-        summary += [f"- {check}" for check in checks[platform]] + [""]
+        summary += [_summary_check(check) for check in checks[platform]] + [""]
     summary += [f"- {line}" for line in run_lines]
     _write_summary("\n".join(summary))
     if failed:
