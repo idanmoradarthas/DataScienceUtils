@@ -849,6 +849,9 @@ def test_diagnostics_cannot_start_a_workflow_command(capsys: pytest.CaptureFixtu
     )
     gp.log("failed\n::error::injected")
     assert capsys.readouterr().err == "failed\n: :error::injected\n"
+    # The runner ends a line at a bare carriage return too, so what follows one is the start of a line.
+    assert gp.defang("ok\r::add-mask::y") == "ok\r: :add-mask::y"
+    assert gp.defang("a\r\n::x\r  ::y\r\r::z") == "a\r\n: :x\r  : :y\r\r: :z"
     # The older marker is changed wherever it stands in a line (and the result holds no marker again).
     assert (
         gp.defang("##[error]x and ##[group]y\nmid ##[add-mask]z\n###[w")
@@ -860,16 +863,18 @@ def test_diagnostics_cannot_start_a_workflow_command(capsys: pytest.CaptureFixtu
 def test_an_error_text_of_the_server_cannot_start_a_workflow_command(
     pack: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    """A multiline error of the server reaches the log as text, whatever its lines start with."""
+    """An error body with real line breaks (the client keeps it as it is) reaches the log as text only."""
 
     def failing(_payload: dict, _server: fo.FakeOllama) -> dict:
-        raise fo.HttpFailure(500, "the runner crashed\n::error::injected\n::add-mask::secret")
+        raise fo.HttpFailure(500, "the runner crashed\n::error::injected\r::add-mask::secret", raw=True)
 
     with fo.FakeOllama(failing) as server:
         assert _run(_write_pack(tmp_path, pack), tmp_path / "out", "--platform", "facebook", host=server.host) == 1
-    lines = capsys.readouterr().err.splitlines()
+    lines = capsys.readouterr().err.splitlines()  # splits at a bare carriage return too, as the runner does
     assert any("the runner crashed" in line for line in lines)
-    assert any("injected" in line for line in lines)  # the text is still there: only its first characters change
+    # The text is still there, line by line: only the first characters of a line change.
+    assert ": :error::injected" in lines
+    assert any(line.startswith(": :add-mask::secret") for line in lines)
     assert not [line for line in lines if line.lstrip().startswith("::")]
 
 

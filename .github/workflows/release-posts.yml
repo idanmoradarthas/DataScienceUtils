@@ -236,8 +236,8 @@ jobs:
           cp "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log" post-out/ 2>/dev/null || true
           if [ -f post-out/ollama-server.log ]; then
             # A line of the log that starts with :: would run as a workflow command (and ##[ is an older marker of the log
-            # viewer), so they are shown as : : and # #[ instead.
-            grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
+            # viewer), so they are shown as : : and # #[ instead. The runner also ends a line at a bare CR: split there first.
+            grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | tr '\r' '\n' | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
           fi
 
       - name: Upload the posts and the run files

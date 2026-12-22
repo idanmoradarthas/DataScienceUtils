@@ -300,15 +300,14 @@ def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
     command = re.search(r"\| sed -E '([^']+)'", step)
     assert command, step
     assert command.group(1) == "s/^[[:space:]]*::/: :/; s/##\\[/# #[/g"
-    # The filter comes after the lines are picked and cut, so no later command can bring a raw line back.
-    assert step.index("tail -n 60") < step.index("sed -E")
-    sed = shutil.which("sed")
-    if sed:  # the three operating systems of the tests do not all ship one
-        shown = subprocess.run(
-            [sed, "-E", command.group(1)],
-            input="::error::x\n  ::add-mask::y\nlayers :: ok\n##[error]z and ##[group]w\n",
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        assert shown == ": :error::x\n: :add-mask::y\nlayers :: ok\n# #[error]z and # #[group]w\n"
+    # The filter comes after the lines are picked and cut, so no later command can bring a raw line back. A bare CR
+    # ends a line for the runner, so it becomes a newline before the filter looks at the line starts.
+    assert "| tail -n 60 | tr '\\r' '\\n' | sed -E " in step
+    sed, tr = shutil.which("sed"), shutil.which("tr")
+    if sed and tr and sys.platform != "win32":  # the step runs on Linux only
+        raw = b"::error::x\n  ::add-mask::y\nlayers :: ok\nprogress\r::group::g\n##[error]z and ##[group]w\n"
+        split = subprocess.run([tr, "\\r", "\\n"], input=raw, capture_output=True, check=True).stdout
+        shown = subprocess.run([sed, "-E", command.group(1)], input=split, capture_output=True, check=True).stdout
+        assert (
+            shown == b": :error::x\n: :add-mask::y\nlayers :: ok\nprogress\n: :group::g\n# #[error]z and # #[group]w\n"
+        )

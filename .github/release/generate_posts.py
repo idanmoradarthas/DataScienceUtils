@@ -49,9 +49,10 @@ def defang(text: str) -> str:
     """Return ``text`` with nothing in it that the log of a job would take as a command.
 
     That is a line that starts with ``::`` (a workflow command) and, to be safe, the older ``##[`` marker that the log
-    viewer reads anywhere in a line.
+    viewer reads anywhere in a line. The runner also ends a line at a bare carriage return, so ``::`` after one counts
+    as the start of a line too.
     """
-    return re.sub(r"(?m)^(\s*)::", r"\1: :", text.replace("##[", "# #["))
+    return re.sub(r"(?m)(^|\r)(\s*)::", r"\1\2: :", text.replace("##[", "# #["))
 
 
 def log(message: str) -> None:
@@ -133,7 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument(
-        "--timeout", type=float, default=7200.0, help="seconds all the model requests of the run may take together"
+        "--timeout",
+        type=float,
+        default=7200.0,
+        help="time budget of the run in seconds: no request starts after it, and a request gets what is left as its "
+        "socket timeout, which limits each wait for the server and not the whole request",
     )
     parser.add_argument("--out-dir", type=Path, default=Path("post-out"))
     parser.add_argument("--dry-run", action="store_true", help="build and size the messages, do not call a model")
