@@ -849,6 +849,12 @@ def test_diagnostics_cannot_start_a_workflow_command(capsys: pytest.CaptureFixtu
     )
     gp.log("failed\n::error::injected")
     assert capsys.readouterr().err == "failed\n: :error::injected\n"
+    # The older marker is changed wherever it stands in a line (and the result holds no marker again).
+    assert (
+        gp.defang("##[error]x and ##[group]y\nmid ##[add-mask]z\n###[w")
+        == "# #[error]x and # #[group]y\nmid # #[add-mask]z\n## #[w"
+    )
+    assert "##[" not in gp.defang("#" * 40 + "[" + "##[" * 5)
 
 
 def test_an_error_text_of_the_server_cannot_start_a_workflow_command(
@@ -982,7 +988,7 @@ def test_a_server_that_is_not_ready_leaves_no_result_of_an_earlier_run(pack: str
     assert {"facebook.md", "context_pack.md", "prompt_linkedin.md"} <= names  # not results of this run: they stay
 
 
-@pytest.mark.parametrize("case", ["not a pack", "window too small"])
+@pytest.mark.parametrize("case", ["missing pack file", "not a pack", "window too small"])
 def test_a_setup_error_before_the_server_leaves_no_result_of_an_earlier_run(pack: str, tmp_path: Path, case: str):
     """The cleanup is the first thing a run does: an unreadable pack or a message that does not fit leaves no draft."""
     out = tmp_path / "out"
@@ -990,7 +996,9 @@ def test_a_setup_error_before_the_server_leaves_no_result_of_an_earlier_run(pack
     with fo.FakeOllama(_answering(pack)) as server:
         assert _run(pack_file, out, host=server.host) == 0
     extra: tuple[str, ...] = ()
-    if case == "not a pack":
+    if case == "missing pack file":
+        pack_file = tmp_path / "gone" / "context_pack.md"
+    elif case == "not a pack":
         pack_file = _write_pack(tmp_path, "just some text")
     else:
         extra = ("--num-ctx", "1000")

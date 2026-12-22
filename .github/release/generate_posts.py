@@ -46,8 +46,12 @@ OLLAMA_SERVER_SETTINGS = (
 
 
 def defang(text: str) -> str:
-    """Return ``text`` with no line that Actions would run as a workflow command (one that starts with ``::``)."""
-    return re.sub(r"(?m)^(\s*)::", r"\1: :", text)
+    """Return ``text`` with nothing in it that the log of a job would take as a command.
+
+    That is a line that starts with ``::`` (a workflow command) and, to be safe, the older ``##[`` marker that the log
+    viewer reads anywhere in a line.
+    """
+    return re.sub(r"(?m)^(\s*)::", r"\1: :", text.replace("##[", "# #["))
 
 
 def log(message: str) -> None:

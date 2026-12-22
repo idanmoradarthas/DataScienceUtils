@@ -295,20 +295,20 @@ def test_the_actions_are_the_versions_of_the_other_release_workflows():
 
 
 def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
-    """The step that replays the log of the Ollama server shows a line that starts with ``::`` as ``: :``."""
+    """The step that replays the server log shows ``::`` at a line start as ``: :``, and ``##[`` as ``# #[``."""
     step = _step("Show what the Ollama server reported")
     command = re.search(r"\| sed -E '([^']+)'", step)
     assert command, step
-    assert command.group(1) == "s/^[[:space:]]*::/: :/"
+    assert command.group(1) == "s/^[[:space:]]*::/: :/; s/##\\[/# #[/g"
     # The filter comes after the lines are picked and cut, so no later command can bring a raw line back.
     assert step.index("tail -n 60") < step.index("sed -E")
     sed = shutil.which("sed")
     if sed:  # the three operating systems of the tests do not all ship one
         shown = subprocess.run(
             [sed, "-E", command.group(1)],
-            input="::error::x\n  ::add-mask::y\nlayers :: ok\n",
+            input="::error::x\n  ::add-mask::y\nlayers :: ok\n##[error]z and ##[group]w\n",
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        assert shown == ": :error::x\n: :add-mask::y\nlayers :: ok\n"
+        assert shown == ": :error::x\n: :add-mask::y\nlayers :: ok\n# #[error]z and # #[group]w\n"
