@@ -16,7 +16,29 @@ defaults:
     shell: bash
 
 jobs:
+  changes:
+    name: Determine Tier 1 scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_tier1: ${{ steps.scope.outputs.run_tier1 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! python3 .github/ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"; then
+            echo "::warning::CI scope script failed to run; falling back to full scope"
+            echo "run_tier1=true" >> "$GITHUB_OUTPUT"
+          fi
+
   tier1:
+    needs: changes
+    if: needs.changes.outputs.run_tier1 == 'true'
     name: "Tier 1 static validation (blocking)"
     runs-on: ubuntu-latest
     timeout-minutes: 20

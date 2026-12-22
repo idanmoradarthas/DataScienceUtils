@@ -1,0 +1,33 @@
+name: Docs linkcheck
+
+# Weekly, non-blocking: external links rot and rate-limit, so this never runs
+# on pull requests. A failure here is a visible scheduled-run failure to fix,
+# not a merge gate.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linkcheck:
+    name: Docs linkcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Mirror .readthedocs.yaml: latest Python, docs requirements, package.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Install documentation dependencies
+        run: |
+          pip install -r requirements-docs.txt
+          pip install .
+
+      - name: Check documentation links
+        run: sphinx-build -b linkcheck docs/source docs/build/linkcheck
