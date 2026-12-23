@@ -4,7 +4,7 @@
 #   1. Release - Write the changelog and open its pull request   (release-notes.yml)
 #   2. Release - Publish to PyPI and create the release page      (release.yml)
 #   3. Release - Publish the conda packages to Anaconda.org       (this one; run it after the release page is created)
-#   4. ...                                                         (later: the posts)
+#   4. Release - Draft the LinkedIn and Facebook posts            (release-posts.yml; run it after 2 and 3)
 #
 # It replaces the manual scripts deploy-conda.sh / deploy-conda.bat / deploy-docker.sh / deploy-docker.bat (and the
 # Dockerfile, requirements-conda.txt and the recipe's bld.bat that they needed). What they did is done here, from the

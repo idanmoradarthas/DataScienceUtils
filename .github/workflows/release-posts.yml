@@ -1,0 +1,250 @@
+# Release chain, step 4 of the release process: draft the posts that announce the release on LinkedIn and in the
+# Facebook group. Nothing is posted: the drafts are printed to the log, put in the job summary and uploaded as an
+# artifact, and the maintainer copies them by hand.
+#
+# The workflows of the release are numbered in the name, so the Actions sidebar lists them in the order to run them:
+#   1. Release - Write the changelog and open its pull request   (release-notes.yml)
+#   2. Release - Publish to PyPI and create the release page      (release.yml)
+#   3. Release - Publish the conda packages to Anaconda.org      (release-conda.yml; run it after 2)
+#   4. Release - Draft the LinkedIn and Facebook posts            (this one; run it after 2 and 3, the posts show how to
+#                                                                  install from PyPI and from Anaconda)
+#
+# One job, in this order:
+#   1. context  Reads the release page (title and notes) with "gh release view" and the overview and the install routes
+#               from docs/source, and writes the context pack. This is the only step that has the token of the run, and
+#               the token can only read (contents: read).
+#   2. model    Ollama and the model write one post per platform from the context pack and the task block of the
+#               platform (.github/release/post_prompts.py). The model step has no token and no secret. Each post is
+#               checked by code against the message it was written from; a failed check is a warning in the log, the
+#               model gets no second try.
+#
+# The maintainer's note is an input of the run, not part of the code: every release has another focus, so the person who
+# starts the workflow says what this release should be remembered for (or leaves the input empty). It reaches the
+# scripts only through a file that an environment variable is written to, never inside a script text.
+#
+# The runner is a GitHub-hosted ubuntu-latest machine (4 vCPUs, 16 GB RAM, no GPU for public repositories), so the model
+# runs on the CPU. The server settings follow the Ollama FAQ and are the ones of the release-notes workflow: flash
+# attention, one request at a time, one model loaded, and the context window set to what is asked for. Ollama is
+# installed by .github/tier2/install_ollama.sh, the same script and the same pinned version (pins.env) as the other
+# workflows that run a model. The posts are short (a message of about 2,500 tokens and an answer of about 500), so the
+# default window is smaller than the one of the changelog workflow, which attaches the changes of a whole release.
+
+name: "4. Release - Draft the LinkedIn and Facebook posts (run after the release is published)"
+run-name: "Release posts for ${{ inputs.tag || 'the latest release' }} with ${{ inputs.model }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to announce, for example v1.10.0 (empty = the latest release on GitHub)"
+        required: false
+        type: string
+        default: ""
+      maintainer_note:
+        description: "What this release should be remembered for, in a few sentences (optional; empty = no note)"
+        required: false
+        type: string
+        default: ""
+      model:
+        description: "Ollama model that writes the posts (default: Qwen3.8-27B; others: granite4.1:3b, phi4-mini:3.8b)"
+        required: true
+        type: string
+        default: "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
+      platform:
+        description: "Which post to write"
+        required: true
+        type: choice
+        options:
+          - both
+          - linkedin
+          - facebook
+        default: both
+      num_ctx:
+        description: "Context window in tokens (a message is about 2,500 tokens; its memory grows with the size)"
+        required: true
+        type: choice
+        options:
+          - "16384"
+          - "8192"
+          - "32768"
+          - "65536"
+        default: "16384"
+      kv_cache:
+        description: "Precision of the context memory: f16 = best, q8_0 = half the memory, q4_0 = a quarter"
+        required: true
+        type: choice
+        options:
+          - f16
+          - q8_0
+          - q4_0
+        default: f16
+      threads:
+        description: "CPU threads for the model (empty = all vCPUs of the runner, 0 = let Ollama decide)"
+        required: false
+        type: string
+        default: ""
+      think:
+        description: "Thinking flag sent to the model (off = answer at once, on = think first, auto = not sent)"
+        required: true
+        type: choice
+        options:
+          - "off"
+          - auto
+          - "on"
+        default: "off"
+      max_answer_tokens:
+        description: "Maximum tokens of one answer (thinking tokens count too)"
+        required: true
+        type: string
+        default: "1500"
+      time_limit_minutes:
+        description: "Time the whole job may take; the model requests together get all but 30 minutes of it"
+        required: true
+        type: choice
+        options:
+          - "120"
+          - "60"
+          - "180"
+          - "240"
+          - "360"
+        default: "120"
+
+# Read access for the job: enough to read the release page and the files of the repository, nothing to write.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-posts
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  posts:
+    name: "Draft the posts with ${{ inputs.model }} (read-only)"
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}
+    env:
+      OLLAMA_HOST: "127.0.0.1:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: "3h"
+      # A big model is read from the disk before its first token; the default (5 minutes) is too short for the largest.
+      OLLAMA_LOAD_TIMEOUT: "30m"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: ${{ inputs.kv_cache }}
+      OLLAMA_CONTEXT_LENGTH: ${{ inputs.num_ctx }}
+    steps:
+      # The inputs reach the shell only through environment variables, never inside the script text.
+      - name: Validate the inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          NOTE: ${{ inputs.maintainer_note }}
+          MODEL: ${{ inputs.model }}
+          THREADS: ${{ inputs.threads }}
+          MAX_TOKENS: ${{ inputs.max_answer_tokens }}
+        run: |
+          fail() { echo "::error title=Invalid input::$1"; exit 1; }
+          [[ -z "$TAG" || "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "tag must look like v1.10.0, or be empty for the latest release"
+          (( ${#NOTE} <= 2000 )) || fail "the maintainer note may have 2000 characters at most (it has ${#NOTE})"
+          [[ "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || fail "model must look like name:tag or hf.co/owner/repo:quant, for example granite4.1:3b"
+          [[ -z "$THREADS" || "$THREADS" =~ ^[0-9]{1,3}$ ]] || fail "threads must be a number, or empty"
+          [[ "$MAX_TOKENS" =~ ^[0-9]{3,6}$ ]] || fail "max_answer_tokens must be a number"
+          echo "Inputs are valid."
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # The only step with the token of the run. It reads the release page (and fails early, before the model is
+      # downloaded, when there is none) and writes the context pack; it runs no model and no model output.
+      - name: Build the context pack from the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          NOTE: ${{ inputs.maintainer_note }}
+        run: |
+          printf '%s' "$NOTE" > "$RUNNER_TEMP/maintainer_note.txt"
+          python .github/release/post_context.py \
+            --root . \
+            --repo "$REPOSITORY" \
+            --tag "$TAG" \
+            --note-file "$RUNNER_TEMP/maintainer_note.txt" \
+            --out-dir post-out
+
+      - name: Describe the runner
+        run: |
+          {
+            echo "### Runner"
+            echo '```'
+            echo "vCPUs: $(nproc)"
+            lscpu | grep -E '^(Model name|Thread\(s\) per core|Core\(s\) per socket|Socket\(s\)|CPU\(s\)):' || true
+            free -h | sed -n 1,3p
+            df -h / | sed -n 1,2p
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Ollama (pinned in .github/tier2/pins.env) and start the server
+        run: OLLAMA_LOG="$RUNNER_TEMP/ollama-server.log" bash .github/tier2/install_ollama.sh
+
+      - name: Pull the model
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          bash .github/tier2/pull_llm.sh "$MODEL" | tee "$RUNNER_TEMP/pull.log"
+          {
+            echo "### Model"
+            echo '```'
+            grep -E "Local manifest sha256|verified against pinned|has no pinned digest|Model details" "$RUNNER_TEMP/pull.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The model step: no token and no secret in its environment.
+      - name: Write the posts
+        env:
+          MODEL: ${{ inputs.model }}
+          PLATFORM: ${{ inputs.platform }}
+          NUM_CTX: ${{ inputs.num_ctx }}
+          MAX_TOKENS: ${{ inputs.max_answer_tokens }}
+          THINK: ${{ inputs.think }}
+          THREADS: ${{ inputs.threads }}
+          TIME_LIMIT: ${{ inputs.time_limit_minutes }}
+        run: |
+          python .github/release/generate_posts.py \
+            --pack-file post-out/context_pack.md \
+            --platform "$PLATFORM" \
+            --model "$MODEL" \
+            --num-ctx "$NUM_CTX" \
+            --num-predict "$MAX_TOKENS" \
+            --num-thread "${THREADS:-$(nproc)}" \
+            --think "$THINK" \
+            --timeout "$(( (TIME_LIMIT - 30) * 60 ))" \
+            --out-dir post-out
+
+      - name: Show what the Ollama server reported
+        if: always()
+        run: |
+          mkdir -p post-out
+          cp "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log" post-out/ 2>/dev/null || true
+          if [ -f post-out/ollama-server.log ]; then
+            # A line of the log that starts with :: would run as a workflow command (and ##[ is an older marker of the log
+            # viewer), so they are shown as : : and # #[ instead. The runner also ends a line at a bare CR: split there first.
+            grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | tr '\r' '\n' | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
+          fi
+
+      - name: Upload the posts and the run files
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-posts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: post-out/
+          if-no-files-found: warn
+          retention-days: 30

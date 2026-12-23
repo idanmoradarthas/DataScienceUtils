@@ -1,0 +1,313 @@
+"""Guards for ``.github/workflows/release-posts.yml``: the fourth workflow of the release chain.
+
+The workflow cannot run in the tests (it needs a runner and a model), so these tests read its text. They protect what
+matters most: it is listed after the other release workflows, it can only be started by hand, it can only read, the
+token of the run reaches the one step that reads the release page and never the step that runs the model, user input
+never reaches a shell script as text, and every file and option it uses exists.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+WORKFLOW = WORKFLOWS / "release-posts.yml"
+sys.path.insert(0, str(REPO_ROOT / ".github" / "release"))
+import generate_posts as gp  # noqa: E402
+import post_context as pc  # noqa: E402
+import post_prompts as pp  # noqa: E402
+
+TEXT = WORKFLOW.read_text(encoding="utf-8")
+
+
+def _steps() -> dict[str, str]:
+    """Return the steps of the job as ``{name or action: text}``, in order (a step starts with ``      - ``)."""
+    body = TEXT.split("    steps:\n", 1)[1]
+    steps: dict[str, str] = {}
+    for chunk in re.split(r"^      - ", body, flags=re.MULTILINE)[1:]:
+        label = re.match(r"(?:name: (.+)|uses: (\S+))", chunk)
+        assert label, chunk[:60]
+        steps[(label.group(1) or label.group(2)).strip()] = chunk
+    return steps
+
+
+def _step(prefix: str) -> str:
+    """Return the text of the one step whose name starts with ``prefix``."""
+    found = [text for name, text in _steps().items() if name.startswith(prefix)]
+    assert len(found) == 1, (prefix, list(_steps()))
+    return found[0]
+
+
+def _input(name: str) -> str:
+    """Return the text of one input of ``workflow_dispatch``."""
+    found = re.search(rf"^      {name}:\n((?:        .*\n)+)", TEXT, re.MULTILINE)
+    assert found, name
+    return found.group(1)
+
+
+def _options(name: str) -> list[str]:
+    """Return the options of a ``choice`` input, in the order of the workflow."""
+    return re.findall(r'^          - "?([^"\n]+)"?$', _input(name), re.MULTILINE)
+
+
+def _default(name: str) -> str:
+    """Return the default of an input."""
+    found = re.search(r'^        default: "?([^"\n]*)"?$', _input(name), re.MULTILINE)
+    assert found, name
+    return found.group(1)
+
+
+def _run_blocks() -> list[str]:
+    """Return the text of every ``run:`` step (single line or block scalar)."""
+    blocks: list[str] = []
+    lines = TEXT.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(r"^(\s*)(?:- )?run:\s*(.*)$", line)
+        if not match:
+            continue
+        indent, rest = len(match.group(1)), match.group(2)
+        if rest and rest not in {"|", "|-", ">"}:
+            blocks.append(rest)
+            continue
+        body = []
+        for follower in lines[index + 1 :]:
+            if follower.strip() and len(follower) - len(follower.lstrip()) <= indent:
+                break
+            body.append(follower)
+        blocks.append("\n".join(body))
+    return blocks
+
+
+def _name(path: Path) -> str:
+    found = re.search(r'^name:\s*"?(.+?)"?\s*$', path.read_text(encoding="utf-8"), re.MULTILINE)
+    assert found, path
+    return found.group(1)
+
+
+def test_the_name_lists_it_after_the_other_release_workflows():
+    """The Actions sidebar lists workflows by name: ``1.`` to ``3.`` are the other release steps."""
+    names = [_name(WORKFLOWS / file) for file in ("release-notes.yml", "release.yml", "release-conda.yml")]
+    assert [name[:2] for name in names] == ["1.", "2.", "3."]
+    name = _name(WORKFLOW)
+    assert name.startswith("4. Release")
+    assert "LinkedIn" in name
+    assert "Facebook" in name
+    assert sorted([*names, name])[-1] == name
+
+
+def test_the_other_release_workflows_name_this_one_in_the_list_of_the_chain():
+    """The comment at the top of each release workflow lists the four steps; the fourth is this workflow."""
+    for file in ("release-notes.yml", "release.yml", "release-conda.yml", "release-posts.yml"):
+        text = (WORKFLOWS / file).read_text(encoding="utf-8")
+        assert "4. Release - Draft the LinkedIn and Facebook posts" in text, file
+        if file != WORKFLOW.name:
+            assert "release-posts.yml" in text, file
+        assert "later: the posts" not in text, file
+
+
+def test_it_starts_only_by_hand_and_can_only_read():
+    """No push, pull request or schedule trigger; ``contents: read`` and no job asks for more; one job."""
+    triggers = re.search(r"^on:\n((?:[ \t]+.*\n|\n)+)", TEXT, re.MULTILINE)
+    assert triggers
+    assert re.findall(r"^  ([a-z_]+):", triggers.group(1), re.MULTILINE) == ["workflow_dispatch"]
+    permissions = re.search(r"^permissions:\n((?:  .*\n)+)", TEXT, re.MULTILINE)
+    assert permissions
+    assert permissions.group(1).strip() == "contents: read"
+    assert re.findall(r"^  ([\w-]+):\n", TEXT[TEXT.index("\njobs:") :], re.MULTILINE) == ["posts"]
+    assert not re.search(r"^    permissions:", TEXT, re.MULTILINE)
+    for word in (
+        "contents: write",
+        "pull-requests",
+        "git push",
+        "git commit",
+        "gh pr",
+        "gh release create",
+        "gh release edit",
+    ):
+        assert word not in TEXT.replace("# ", ""), word
+    assert "secrets." not in TEXT
+    assert re.search(r"^concurrency:\n  group: release-posts\n  cancel-in-progress: false$", TEXT, re.MULTILINE)
+
+
+def test_the_token_reaches_only_the_step_that_reads_the_release_page():
+    """``GH_TOKEN`` is in the environment of one step; the steps that run Ollama and the model never have it."""
+    assert TEXT.count("github.token") == 1
+    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 1
+    context = _step("Build the context pack")
+    assert "GH_TOKEN: ${{ github.token }}" in context
+    assert "post_context.py" in context
+    for word in ("ollama", "generate_posts", "pull_llm", "install_ollama"):
+        assert word not in context.lower(), word
+    for name, text in _steps().items():
+        if name != context.split("\n", 1)[0].removeprefix("name: "):
+            assert "GH_TOKEN" not in text, name
+    assert "GH_TOKEN" not in TEXT.split("    steps:\n", 1)[0]  # not in the environment of the job either
+    checkout = _step("actions/checkout")
+    assert "persist-credentials: false" in checkout
+
+
+def test_the_steps_run_in_the_order_that_fails_early_and_keeps_the_model_last():
+    """Validate, check out, read the release page (before the model is downloaded), then Ollama, then the model."""
+    names = list(_steps())
+    order = [
+        "Validate the inputs",
+        "actions/checkout@v7",
+        "actions/setup-python@v7",
+        "Build the context pack from the release page",
+        "Describe the runner",
+        "Install Ollama (pinned in .github/tier2/pins.env) and start the server",
+        "Pull the model",
+        "Write the posts",
+        "Show what the Ollama server reported",
+        "Upload the posts and the run files",
+    ]
+    assert names == order
+
+
+def test_the_inputs_reach_the_shell_only_through_environment_variables():
+    """No ``${{ ... }}`` inside a script: a value with a quote or a ``$(`` in it cannot become a command."""
+    for block in _run_blocks():
+        assert "${{" not in block, block
+    for variable in ("TAG", "NOTE", "MODEL", "THREADS", "MAX_TOKENS"):
+        assert re.search(rf"^\s+{variable}: \${{{{ inputs\.\w+ }}}}$", _step("Validate the inputs"), re.MULTILINE), (
+            variable
+        )
+    note = _step("Build the context pack")
+    assert 'printf \'%s\' "$NOTE" > "$RUNNER_TEMP/maintainer_note.txt"' in note
+    assert '--note-file "$RUNNER_TEMP/maintainer_note.txt"' in note
+
+
+def test_the_inputs_are_validated_with_the_same_limits_as_the_scripts():
+    """The workflow refuses what the scripts would refuse, before the runner has installed anything."""
+    validate = _step("Validate the inputs")
+    assert str(pc.MAX_NOTE_CHARS) in validate
+    assert "${#NOTE}" in validate
+    assert r"^v?[0-9]+\.[0-9]+\.[0-9]+$" in validate
+    for good in ("v1.10.0", "1.10.0"):
+        assert pc.TAG.match(good)
+    assert pc.TAG.pattern == r"^v?\d+\.\d+\.\d+$"
+    assert "set -" not in validate or "exit 1" in validate
+    assert 'fail "' in validate
+
+
+def _flags_of(script: str) -> set[str]:
+    """Return the options that the workflow passes to ``script`` (the ``--word`` tokens of its command)."""
+    flags: set[str] = set()
+    for block in _run_blocks():
+        for command in re.findall(rf"python \.github/release/{script}(?:\\\n|[^\n])*(?:\n(?:[ \t]+--[^\n]*))*", block):
+            flags |= set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", command))
+    return flags
+
+
+def test_every_option_the_workflow_passes_exists_in_the_scripts():
+    """A renamed option fails here and not after the model has been downloaded."""
+    context = _flags_of("post_context.py")
+    posts = _flags_of("generate_posts.py")
+    assert context >= {"--root", "--repo", "--tag", "--note-file", "--out-dir"}
+    assert posts >= {"--pack-file", "--platform", "--model", "--num-ctx", "--num-predict", "--timeout", "--out-dir"}
+    assert context <= set(pc.build_parser()._option_string_actions)  # noqa: SLF001
+    assert posts <= set(gp.build_parser()._option_string_actions)  # noqa: SLF001
+
+
+def test_the_files_the_workflow_runs_exist_and_ollama_comes_from_the_pinned_installer():
+    """Every path in a ``run:`` step is a file of the repository; Ollama is installed by the shared script only."""
+    paths = {
+        path for block in _run_blocks() for path in re.findall(r"(?<![\w/.-])(\.github/[\w./-]+\.(?:py|sh))", block)
+    }
+    assert paths >= {
+        ".github/release/post_context.py",
+        ".github/release/generate_posts.py",
+        ".github/tier2/install_ollama.sh",
+        ".github/tier2/pull_llm.sh",
+    }
+    for path in paths:
+        assert (REPO_ROOT / path).is_file(), path
+    for word in ("curl", "wget", "ollama serve", "ollama pull", "OLLAMA_VERSION"):
+        assert word not in TEXT.replace("# ", "").replace("Ollama server settings", ""), word
+    assert 'OLLAMA_LOG="$RUNNER_TEMP/ollama-server.log" bash .github/tier2/install_ollama.sh' in TEXT
+
+
+def test_the_defaults_of_the_inputs_are_the_defaults_of_the_generator():
+    """What the workflow starts with is what ``generate_posts.py`` would use, and the choices fit the generator."""
+    assert _default("model") == gp.DEFAULT_MODEL
+    assert int(_default("num_ctx")) == gp.DEFAULT_NUM_CTX
+    assert int(_default("max_answer_tokens")) == gp.DEFAULT_NUM_PREDICT
+    assert _options("platform") == ["both", *pp.PLATFORMS]
+    assert _default("platform") == "both"
+    assert set(_options("think")) <= {"off", "auto", "on"}
+    assert _default("think") == "off"
+    assert _default("tag") == ""
+    assert _default("maintainer_note") == ""
+    assert _default("num_ctx") == _options("num_ctx")[0]
+    assert _options("kv_cache")[0] == "f16"
+    assert re.search(r"^        required: false$", _input("maintainer_note"), re.MULTILINE)
+    assert re.search(r"^        type: string$", _input("maintainer_note"), re.MULTILINE)
+    assert re.search(r"^        required: false$", _input("tag"), re.MULTILINE)
+
+
+def test_the_time_limit_leaves_the_model_requests_less_than_the_job_may_take():
+    """The job limit is an input; the requests get all but 30 minutes of it, which the setup and the upload need."""
+    options = [int(option) for option in _options("time_limit_minutes")]
+    assert _default("time_limit_minutes") == str(options[0])
+    assert min(options) > 30
+    assert "timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}" in TEXT
+    assert '--timeout "$(( (TIME_LIMIT - 30) * 60 ))"' in _step("Write the posts")
+
+
+def test_the_model_step_has_the_settings_of_the_ollama_server_and_no_credentials():
+    """The server settings are in the environment of the job; the step that writes the posts adds only its options."""
+    job_env = TEXT.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
+    for setting in (
+        'OLLAMA_NUM_PARALLEL: "1"',
+        'OLLAMA_MAX_LOADED_MODELS: "1"',
+        'OLLAMA_FLASH_ATTENTION: "1"',
+        "OLLAMA_KV_CACHE_TYPE: ${{ inputs.kv_cache }}",
+        "OLLAMA_CONTEXT_LENGTH: ${{ inputs.num_ctx }}",
+    ):
+        assert setting in job_env, setting
+    step = _step("Write the posts")
+    for word in ("GH_TOKEN", "GITHUB_TOKEN", "github.token"):
+        assert word not in step, word
+    assert "secrets" not in step
+    assert "python .github/release/generate_posts.py \\\n            --pack-file post-out/context_pack.md" in step
+
+
+def test_the_posts_and_the_run_files_are_uploaded_even_when_a_check_or_the_model_fails():
+    """The artifact is the way to read the posts after the run; it is uploaded with ``always()``."""
+    upload = _step("Upload the posts")
+    assert "if: always()" in upload
+    assert "path: post-out/" in upload
+    assert "name: release-posts-${{ github.run_id }}-${{ github.run_attempt }}" in upload
+    assert "retention-days: 30" in upload
+
+
+def test_the_actions_are_the_versions_of_the_other_release_workflows():
+    """One version of each action across the release chain, so one update (Dependabot) moves all of them."""
+    used = set(re.findall(r"uses: (\S+@\S+)", TEXT))
+    assert used == {"actions/checkout@v7", "actions/setup-python@v7", "actions/upload-artifact@v7"}
+    notes = (WORKFLOWS / "release-notes.yml").read_text(encoding="utf-8")
+    assert used <= set(re.findall(r"uses: (\S+@\S+)", notes))
+
+
+def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
+    """The step that replays the server log shows ``::`` at a line start as ``: :``, and ``##[`` as ``# #[``."""
+    step = _step("Show what the Ollama server reported")
+    command = re.search(r"\| sed -E '([^']+)'", step)
+    assert command, step
+    assert command.group(1) == "s/^[[:space:]]*::/: :/; s/##\\[/# #[/g"
+    # The filter comes after the lines are picked and cut, so no later command can bring a raw line back. A bare CR
+    # ends a line for the runner, so it becomes a newline before the filter looks at the line starts.
+    assert "| tail -n 60 | tr '\\r' '\\n' | sed -E " in step
+    sed, tr = shutil.which("sed"), shutil.which("tr")
+    if sed and tr and sys.platform != "win32":  # the step runs on Linux only
+        raw = b"::error::x\n  ::add-mask::y\nlayers :: ok\nprogress\r::group::g\n##[error]z and ##[group]w\n"
+        split = subprocess.run([tr, "\\r", "\\n"], input=raw, capture_output=True, check=True).stdout
+        shown = subprocess.run([sed, "-E", command.group(1)], input=split, capture_output=True, check=True).stdout
+        assert (
+            shown == b": :error::x\n: :add-mask::y\nlayers :: ok\nprogress\n: :group::g\n# #[error]z and # #[group]w\n"
+        )

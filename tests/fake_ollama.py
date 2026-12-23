@@ -47,11 +47,12 @@ def _is_repair(payload: dict[str, Any]) -> bool:
 class HttpFailure(Exception):
     """Raised by a responder to make the server answer with an HTTP error."""
 
-    def __init__(self, status: int, message: str) -> None:
-        """Keep the status and the error text the server will send."""
+    def __init__(self, status: int, message: str, *, raw: bool = False) -> None:
+        """Keep the status and the error text the server will send (``raw``: as the whole body, not inside JSON)."""
         super().__init__(message)
         self.status = status
         self.message = message
+        self.raw = raw
 
 
 Responder = Callable[[dict[str, Any], "FakeOllama"], dict[str, Any]]
@@ -82,8 +83,8 @@ class FakeOllama:
             def log_message(self, *_args: Any) -> None:  # silence the test output
                 return
 
-            def _send(self, status: int, body: dict[str, Any]) -> None:
-                data = json.dumps(body).encode("utf-8")
+            def _send(self, status: int, body: dict[str, Any] | str) -> None:
+                data = (body if isinstance(body, str) else json.dumps(body)).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -119,7 +120,7 @@ class FakeOllama:
                     try:
                         self._send(200, outer.responder(payload, outer))
                     except HttpFailure as failure:
-                        self._send(failure.status, {"error": failure.message})
+                        self._send(failure.status, failure.message if failure.raw else {"error": failure.message})
                 else:
                     self._send(404, {"error": "not found"})
 

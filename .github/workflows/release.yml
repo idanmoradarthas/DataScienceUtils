@@ -4,7 +4,7 @@
 #   1. Release - Write the changelog and open its pull request   (release-notes.yml)
 #   2. Release - Publish to PyPI and create the release page      (this one; run it after the pull request of 1 is merged)
 #   3. Release - Publish the conda packages to Anaconda.org       (release-conda.yml; run it after this one)
-#   4. ...                                                         (later: the posts)
+#   4. Release - Draft the LinkedIn and Facebook posts            (release-posts.yml; run it after 2 and 3)
 #
 # Everything it publishes comes from files that are already on the default branch: the version of pyproject.toml, the
 # section of CHANGELOG.md (the text of the release page) and the record .github/release/notes/<version>.json (the tag
