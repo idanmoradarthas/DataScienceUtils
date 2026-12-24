@@ -5,17 +5,18 @@
 # Data Science Utils: Frequently Used Methods for Data Science
 
 [![License: MIT](https://img.shields.io/github/license/idanmoradarthas/DataScienceUtils)](https://opensource.org/licenses/MIT)
-![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/idanmoradarthas/DataScienceUtils)
+[![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/idanmoradarthas/DataScienceUtils)](https://github.com/idanmoradarthas/DataScienceUtils/releases)
 [![GitHub issues](https://img.shields.io/github/issues/idanmoradarthas/DataScienceUtils)](https://github.com/idanmoradarthas/DataScienceUtils/issues)
 [![Documentation Status](https://readthedocs.org/projects/datascienceutils/badge/?version=latest)](https://datascienceutils.readthedocs.io/en/latest/?badge=latest)
-![PyPI - Python Version](https://img.shields.io/pypi/pyversions/data-science-utils)
-![PyPI - Wheel](https://img.shields.io/pypi/wheel/data-science-utils)
+[![PyPI - Python Version](https://img.shields.io/pypi/pyversions/data-science-utils)](https://pypi.org/project/data-science-utils/)
+[![PyPI - Wheel](https://img.shields.io/pypi/wheel/data-science-utils)](https://pypi.org/project/data-science-utils/)
 [![PyPI version](https://badge.fury.io/py/data-science-utils.svg)](https://badge.fury.io/py/data-science-utils)
 [![Anaconda-Server Badge](https://anaconda.org/idanmorad/data-science-utils/badges/version.svg)](https://anaconda.org/idanmorad/data-science-utils)
-![Build Status](https://github.com/idanmoradarthas/DataScienceUtils/actions/workflows/test.yml/badge.svg?branch=master)
+[![Build Status](https://github.com/idanmoradarthas/DataScienceUtils/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/idanmoradarthas/DataScienceUtils/actions/workflows/test.yml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![codecov](https://codecov.io/gh/idanmoradarthas/DataScienceUtils/graph/badge.svg?token=GRQ86SNBNY)](https://codecov.io/gh/idanmoradarthas/DataScienceUtils)
 [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/idanmoradarthas/DataScienceUtils)](https://coderabbit.ai)
+[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CODE_OF_CONDUCT.md)
 
 Data Science Utils extends the Scikit-Learn API and Matplotlib API to provide simple methods that simplify tasks and
 visualizations for data science projects.
