@@ -75,10 +75,11 @@ before opening a pull request.
 ## Documentation
 
 Documentation sources live in `docs/source/` and are built with Sphinx.
-CI builds them with warnings treated as errors. The pinned Sphinx version requires Python 3.13 or later, so the command below selects Python 3.13 even if your project environment uses an older supported version:
+CI builds them with warnings treated as errors. The pinned Sphinx version requires Python 3.13 or later, so the command below selects Python 3.13 even if your project environment uses an older supported version. It runs in an isolated environment, so it does not replace your project `.venv`:
 
 ```bash
-uv run --python 3.13 --with-requirements requirements-docs.txt \
+uv run --no-project --isolated --python 3.13 \
+  --with-requirements requirements-docs.txt --with . \
   sphinx-build -W --keep-going -b html docs/source docs/build/html
 ```
 
@@ -91,14 +92,16 @@ of the documentation for prerequisites.
 
 ## Changelog
 
-Do not edit `CHANGELOG.md` in a pull request. Release notes are drafted
+Do not edit `CHANGELOG.md` in an ordinary pull request. Release notes are drafted
 by the release workflow, which inserts the new version section at the top
 of the changelog when a release is prepared, so a hand-written
 `## [Unreleased]` section would be left behind, still labeled unreleased,
 after the release. Instead, describe user-visible changes clearly in the
 pull request description, noting whether they are additions, changes,
 fixes, or breaking changes, so they can be picked up in the release
-notes.
+notes. The one exception is a generated release pull request:
+correcting the drafted changelog section there is exactly what its
+instructions ask for.
 
 ## Pull Requests
 
