@@ -161,6 +161,9 @@ def test_the_guidelines_are_short_and_have_no_links_and_no_examples():
         assert "No hashtags" in text
         assert "maintainer's note" in text
         assert "End with one" in text
+        assert "Plain text, no Markdown" in text
+        assert "raised minimum versions included" in text
+        assert "make up nothing that happened to you" in text
 
 
 def test_the_limits_of_the_checks_are_the_numbers_the_model_is_told():
@@ -459,17 +462,94 @@ def test_a_post_built_from_the_pack_passes_every_check(pack: str, platform: str)
     results = pck.check_post(good_post(pack, platform), platform, _prompt(pack, platform))
     assert [str(check) for check in results if not check.ok] == []
     # The opening line and the number of highlights are rules of the LinkedIn task block only.
-    assert len(results) == {"linkedin": 16, "facebook": 14}[platform]
+    assert len(results) == {"linkedin": 17, "facebook": 15}[platform]
     texts = [check.text for check in results]
     assert any(text.startswith("hook:") for text in texts) is (platform == "linkedin")
     assert any(text.startswith("at most") for text in texts) is (platform == "linkedin")
 
 
 def test_a_command_written_as_inline_code_still_counts_as_a_command(pack: str):
-    """Facebook shows code with backticks: the command is the same command, and it is not counted as text."""
+    """The command is the same command and is not counted as text; only the backticks are reported, as Markdown."""
     post = good_post(pack, "facebook")
     wrapped = "\n".join(f"`{line}`" if line in pck.install_commands(pack) else line for line in post.splitlines())
-    assert _problems(wrapped, "facebook", pack) == []
+    assert _problems(wrapped, "facebook", pack) == ["plain text: no Markdown (the platform shows it as typed)"]
+
+
+def test_a_command_inside_a_sentence_or_after_a_label_is_still_the_command(pack: str):
+    """A post writes a command in many ways: after a label, in a list, two in one sentence, before a full stop."""
+    commands = pck.install_commands(pack)
+    bash, irm = _first(commands, "bash"), _first(commands, "irm")
+    pip, conda = _first(commands, "pip"), _first(commands, "conda")
+    extras = [command for command in commands if command.startswith('pip install "data-science-utils[')]
+    assert len(extras) == 2
+    written = [
+        f"Mac or Linux: {bash}",
+        f"Windows: {irm}",
+        f"- PyPI: {pip} (the extras are optional).",
+        f"{extras[0]} or {extras[1]}",
+        f"You can also use conda: {conda}.",
+    ]
+    post = _replace(good_post(pack, "linkedin"), "\n".join([bash, irm, pip, conda]), "\n".join(written))
+    assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pip install data-science-utils pandas",
+        "pip install data-science-utils[nlp]",
+        "Or try: pip install data-science-utils --pre",
+        "Conda: conda install -c idanmorad data-science-utils",
+        "Fans of uv add data-science-utils-extra today.",
+        "pip uninstall data-science-utils",
+    ],
+)
+def test_a_command_that_is_not_in_the_context_is_reported(pack: str, line: str):
+    """A flag, an extra, another name or another package makes it a different command than the documented one."""
+    pip = _first(pck.install_commands(pack), "pip")
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    checks = {check.text: check for check in pck.check_post(post, "linkedin", _prompt(pack, "linkedin"))}
+    exact = checks["install commands copied exactly from the context"]
+    assert not exact.ok
+    assert "not from the context" in exact.detail
+
+
+def test_talk_about_installing_is_not_a_command(pack: str):
+    """These are ways of speaking; none of them is a command that someone would copy."""
+    talk = "With pip install or conda, or just pip install it. After pip install, import the module."
+    post = _replace(good_post(pack, "linkedin"), "What you can do now:", f"{talk} What you can do now:")
+    assert _problems(post, "linkedin", pack) == []
+
+
+def test_highlights_are_list_items_that_are_no_link_no_command_and_no_breaking_change(pack: str):
+    """Numbered items count like bullets; the lists of breaking changes and of links are not highlights."""
+    post = good_post(pack, "linkedin")
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    breaking = "Before you upgrade:\n" + "\n".join(["- An old import path moved."] * 6)
+    listed = _replace(post, sentence, breaking)
+    for label in ("Release notes:", "Installation guide:", "Repository:"):
+        listed = _replace(listed, label, f"- {label}")
+    assert _problems(listed, "linkedin", pack) == []
+    # Four numbered items on top of the two bullets of the reference post are six highlights. The numbers of the
+    # items are not facts that have to be in the prompt.
+    numbered = "What you can do now:\n" + "\n".join(f"{number}. one more" for number in range(1, 5))
+    assert _problems(_replace(post, "What you can do now:", numbered), "linkedin", pack) == ["at most 5 highlights"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("What you can do now:", "**What you can do now:**"),
+        ("What you can do now:", "## What you can do now:"),
+        ("- Trust mean_abs", "* Trust mean_abs"),
+        ("with plot_zebra_curve", "with `plot_zebra_curve`"),
+        (f"Release notes: {RELEASE_URL}", f"[Release notes]({RELEASE_URL})"),
+    ],
+)
+def test_markdown_is_reported_because_the_platform_shows_it_as_typed(pack: str, old: str, new: str):
+    """Bold, headings, star bullets, code marks and links written as ``[text](url)`` would be posted as they are."""
+    post = _replace(good_post(pack, "linkedin"), old, new)
+    assert "plain text: no Markdown (the platform shows it as typed)" in _problems(post, "linkedin", pack)
 
 
 def _replace(post: str, old: str, new: str) -> str:

@@ -4,7 +4,11 @@ The checks read only the post and the prompt (the context pack and the task bloc
 give the same answer every time. They find what a reader of the log would otherwise have to look for by eye: a link or
 an install command that is not in the context, a number or a function name the model made up, a post that is too
 long, one that opens with the package name, one that hides a breaking change behind the install instructions, one that
-ends with something other than one question, or one that sounds like generated text.
+ends with something other than one question, one with Markdown that the platform shows as typed, or one that sounds like
+generated text.
+
+A post writes a command in many ways: on its own line, as inline code, after a label or inside a sentence. The commands
+of the context are found wherever they stand, and anything else that reads as an install command is reported.
 
 A failed check is a warning for the person who reads the log, never an automatic rewrite: whether a post is good is a
 matter for the maintainer (and, in the experiment with the models, for the judges), these checks only keep the facts
@@ -13,6 +17,7 @@ and the rules of the task block honest.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 import re
 
@@ -26,6 +31,17 @@ from post_prompts import (
 
 # The first word of a line that is a command to type, in the documentation and in a post.
 COMMAND = re.compile(r"^\s*(?:pip3?|uv|conda|mamba|bash|irm)\s")
+# The start of an install command anywhere in a line. It needs an argument: "pip install or conda" and "just pip
+# install it" are ways of speaking, not commands.
+INSTALL_START = re.compile(
+    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv pip|uv) (?:install|add)"
+    r"(?=\s+(?!(?:it|this|that|the|them|or|and)\b)[\w\"'\-])"
+    r"|bash <\(|irm https?:)"
+)
+# What a line may have before its command: a list marker and a short label ("- **PyPI:** `").
+LEAD = re.compile(r"^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+)?(?:\*\*)?(?:[^:`]{0,40}:(?:\*\*)?(?=\s))?[\s`]*")
+# What may follow a command that starts a line: punctuation, a remark or another command, but not one more argument.
+AFTER_COMMAND = re.compile(r"\s*(?:$|[.,;:!?)|/(#`\u2013\u2014]|-\s|(?:or|and)\b)")
 ROUTE_OF = {
     "bash": "installer",
     "irm": "installer",
@@ -37,7 +53,12 @@ ROUTE_OF = {
 }
 URL = re.compile(r"https?://[^\s)>\]]+")
 HASHTAG = re.compile(r"(?<!\w)#[A-Za-z]")
-BULLET = re.compile(r"\s*([-*\u2022])\s")
+LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d{1,2}[.)])\s")
+LIST_NUMBER = re.compile(r"^\s*\d{1,2}[.)](?=\s)", re.MULTILINE)
+# A list under such a line is the list of what breaks, not the highlights of the release.
+BREAKING_HEADING = re.compile(r"\b(?:break|breaks|breaking)\b|no longer|before you upgrade|heads[- ]up", re.IGNORECASE)
+# Marks that LinkedIn and Facebook show as typed: bold, code, links written as [text](url), headings, "*" bullets.
+MARKDOWN = re.compile(r"\*\*|`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s", re.MULTILINE)
 ASK = re.compile(
     r"(please|kindly)?\s*(like|star|share|follow)\b[^.\n]{0,25}\b(this|post|repo|us|project)\b", re.IGNORECASE
 )
@@ -129,15 +150,75 @@ def _installs_package(command: str) -> bool:
     return _route(command) == "installer" or PACKAGE_DISTRIBUTION in command
 
 
+def _known_commands(line: str, commands: Collection[str]) -> list[tuple[int, int, str]]:
+    """Return where the ``commands`` of the context stand in ``line``, unchanged: (start, end, command), in order.
+
+    A command with something added to it (a flag, an extra, a longer name) is not the command of the context.
+    """
+    found: list[tuple[int, int, str]] = []
+    for command in sorted(commands, key=len, reverse=True):
+        for match in re.finditer(rf"(?<![\w-]){re.escape(command)}(?![\w\[\-=/]|\.\w|\s+-+\w)", line):
+            if all(match.end() <= start or match.start() >= end for start, end, _ in found):
+                found.append((match.start(), match.end(), command))
+    return sorted(found)
+
+
+def _without_commands(line: str, found: list[tuple[int, int, str]]) -> str:
+    """Return ``line`` without the commands found in it and without the code marks that are then empty."""
+    for start, end, _ in reversed(found):
+        line = line[:start] + line[end:]
+    return re.sub(r"`\s*`", "", line)
+
+
+def _post_commands(post: str, context_commands: Collection[str]) -> list[tuple[str, bool]]:
+    """Return the install commands of ``post`` in order, each with whether it is one of the context, unchanged."""
+    commands: list[tuple[str, bool]] = []
+    for line in post.splitlines():
+        found = _known_commands(line, context_commands)
+        left = _without_commands(line, found)
+        commands += [(command, True) for _, _, command in found]
+        other = [left[match.start() :].split("`")[0].rstrip(" .,;:") for match in INSTALL_START.finditer(left)]
+        start_of_command = LEAD.sub("", line, count=1)
+        offset = len(line) - len(start_of_command)
+        end = next((end for start, end, _ in found if start == offset), None)
+        if end is not None:
+            if not AFTER_COMMAND.match(line[end:]):
+                other.append(line[offset:].rstrip("` "))  # "pip install data-science-utils pandas"
+        elif not other and COMMAND.match(start_of_command):
+            other.append(start_of_command.rstrip("` .,;:"))  # a command that installs nothing from the context
+        commands += [(command, False) for command in other]
+    return commands
+
+
+def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
+    """Count the list items that are highlights: no link, no command, and not under a line that announces a break."""
+    count, heading = 0, ""
+    for line in lines:
+        if not LIST_ITEM.match(line):
+            heading = line
+        elif not (
+            URL.search(line)
+            or INSTALL_START.search(line)
+            or _known_commands(line, context_commands)
+            or BREAKING_HEADING.search(heading)
+        ):
+            count += 1
+    return count
+
+
 def _urls(text: str) -> set[str]:
     """Return the links of ``text`` without the punctuation that ends a sentence."""
     return {url.rstrip(".,;:!?") for url in URL.findall(text)}
 
 
-def counted_length(post: str, install_lines: set[str]) -> tuple[int, int]:
+def counted_length(post: str, install_lines: Collection[str]) -> tuple[int, int]:
     """Return the characters and the words that count against the length: not the install commands, not the links."""
-    lines = [line for line in post.strip().splitlines() if line.strip()]
-    counted = "\n".join(line for line in lines if _unfenced(line) not in install_lines and "http" not in line)
+    kept = []
+    for line in post.strip().splitlines():
+        left = _without_commands(line, _known_commands(line, install_lines))
+        if "http" not in line and re.search(r"\w", left):
+            kept.append(left)
+    counted = "\n".join(kept)
     return len(counted), len(counted.split())
 
 
@@ -150,8 +231,10 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     context_commands = install_commands(prompt)
     install_lines = set(context_commands)
     allowed_urls = _urls(section(prompt, "links_to_use"))
-    post_commands = _commands(post)
-    text_lines = [line for line in lines if _unfenced(line) not in install_lines]  # a command is not a link
+    written = _post_commands(post, install_lines)
+    post_commands = [command for command, _ in written]
+    # A command of the context may have a link in it: that link is part of the command, not a link of the post.
+    text_lines = [_without_commands(line, _known_commands(line, install_lines)) for line in lines]
     results: list[PostCheck] = []
 
     def check(text: str, ok: bool, detail: str = "") -> None:
@@ -164,10 +247,11 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     check("links: none in the first two lines", not URL.search(" ".join(lines[:2])))
 
     # Install routes: commands copied exactly, every route of the context shown, in the order of the context.
+    changed = [command for command, exact in written if not exact]
     check(
         "install commands copied exactly from the context",
-        bool(post_commands) and all(command in install_lines for command in post_commands),
-        f"{len(post_commands)} command lines",
+        bool(written) and not changed,
+        f"{len(written)} commands" + (f", not from the context: {changed}" if changed else ""),
     )
     package_commands = [command for command in context_commands if _installs_package(command)]
     shown_commands = [command for command in post_commands if _installs_package(command)]
@@ -205,7 +289,7 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
 
     # Facts: a number or a name that is not in the prompt was made up, or derived (a sum, say): look at it.
     prompt_numbers = set(re.findall(r"\d+(?:\.\d+)*", prompt))
-    post_numbers = set(re.findall(r"(?<![\w.])\d+(?:\.\d+)*(?![\w])", post))
+    post_numbers = set(re.findall(r"(?<![\w.])\d+(?:\.\d+)*(?![\w])", LIST_NUMBER.sub("", post)))
     unknown_numbers = sorted(number for number in post_numbers if number not in prompt_numbers)
     check(
         "numbers all appear in the prompt (a derived one needs a manual look)",
@@ -243,8 +327,11 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     else:
         check("breaking changes are said before the install instructions", True, "the release page lists none")
     if platform == "linkedin":
-        bullets = [line for line in lines if BULLET.match(line)]
-        check(f"at most {MAX_HIGHLIGHTS} highlights", len(bullets) <= MAX_HIGHLIGHTS, f"{len(bullets)} bullet lines")
+        highlights = _highlights(lines, install_lines)
+        check(f"at most {MAX_HIGHLIGHTS} highlights", highlights <= MAX_HIGHLIGHTS, f"{highlights} highlights")
+
+    marks = sorted({mark.strip() for mark in MARKDOWN.findall(post)})
+    check("plain text: no Markdown (the platform shows it as typed)", not marks, f"found {marks}" if marks else "")
 
     # Tone: no asks for likes and stars, none of the phrases of generated text.
     ask = ASK.search(post)
