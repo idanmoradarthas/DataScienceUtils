@@ -859,6 +859,15 @@ see how DataScienceUtils can enhance your projects!
 We're thrilled that you're interested in contributing to Data Science Utils! Your contributions help make this project
 better for everyone. Whether you're a seasoned developer or just getting started, there's a place for you here.
 
+For local setup, testing, and pull request guidance, see
+[CONTRIBUTING.md](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CONTRIBUTING.md).
+Participation is governed by our
+[Code of Conduct](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CODE_OF_CONDUCT.md).
+To report a security vulnerability, please follow
+[SECURITY.md](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/SECURITY.md)
+instead of opening a public issue. If you use Data Science Utils in your work, citation metadata is available in
+[CITATION.cff](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CITATION.cff).
+
 ### How to Contribute
 
 1. **Find an area to contribute to**: Check out our [issues](https://github.com/idanmoradarthas/DataScienceUtils/issues)
@@ -881,8 +890,10 @@ better for everyone. Whether you're a seasoned developer or just getting started
 
 ### Coding Guidelines
 
-We follow the [Python Software Foundation Code of Conduct](http://www.python.org/psf/codeofconduct/) and
-the [Matplotlib Coding Guidelines](https://matplotlib.org/stable/devel/coding_guide.html). Please adhere to
+We follow the project's
+[Code of Conduct](https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CODE_OF_CONDUCT.md)
+(the Contributor Covenant) and the
+[Matplotlib Coding Guidelines](https://matplotlib.org/stable/devel/coding_guide.html). Please adhere to
 these guidelines in your contributions.
 
 ### Getting Help
