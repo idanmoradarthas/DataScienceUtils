@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use Data Science Utils in your work, please cite it as below."
+title: "Data Science Utils"
+abstract: >-
+  Data Science Utils extends the Scikit-Learn API and Matplotlib API to
+  provide simple methods that simplify tasks and visualizations for data
+  science projects.
+type: software
+authors:
+  - family-names: "Morad"
+    given-names: "Idan"
+    email: "idanmorad.arthas@gmail.com"
+version: "1.10.0"
+date-released: "2026-12-10"
+license: "MIT"
+url: "https://datascienceutils.readthedocs.io/en/latest/"
+repository-code: "https://github.com/idanmoradarthas/DataScienceUtils"
+keywords:
+  - data-science
+  - utilities
+  - python
+  - machine-learning
+  - scikit-learn
+  - matplotlib
+  - plotly
