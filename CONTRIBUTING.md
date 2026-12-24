@@ -75,10 +75,10 @@ before opening a pull request.
 ## Documentation
 
 Documentation sources live in `docs/source/` and are built with Sphinx.
-CI builds them with warnings treated as errors:
+CI builds them with warnings treated as errors. The pinned Sphinx version requires Python 3.13 or later, so the command below selects Python 3.13 even if your project environment uses an older supported version:
 
 ```bash
-uv run --with-requirements requirements-docs.txt \
+uv run --python 3.13 --with-requirements requirements-docs.txt \
   sphinx-build -W --keep-going -b html docs/source docs/build/html
 ```
 
@@ -91,12 +91,14 @@ of the documentation for prerequisites.
 
 ## Changelog
 
-User-visible changes should be recorded in `CHANGELOG.md`, following the
-existing format: add an entry under an `## [Unreleased]` heading at the
-top of the file, creating that heading if it is not there, grouped under
-`### Added`, `### Changed`, `### Fixed`, or `### Breaking Changes` as
-appropriate. Purely internal changes, such as CI or test-only work, do
-not need a changelog entry.
+Do not edit `CHANGELOG.md` in a pull request. Release notes are drafted
+by the release workflow, which inserts the new version section at the top
+of the changelog when a release is prepared, so a hand-written
+`## [Unreleased]` section would be left behind, still labeled unreleased,
+after the release. Instead, describe user-visible changes clearly in the
+pull request description, noting whether they are additions, changes,
+fixes, or breaking changes, so they can be picked up in the release
+notes.
 
 ## Pull Requests
 
