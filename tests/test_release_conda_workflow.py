@@ -218,9 +218,16 @@ def test_the_anaconda_token_is_in_one_step_of_one_job_and_the_environment_is_the
     assert "ANACONDA_API_TOKEN" not in _job("upload").replace(step, "")  # not in the environment of the job either
     for job in ("plan", "build", "verify"):
         assert "secrets." not in _job(job), job
-        assert "environment:" not in _job(job), job
+        assert not re.search(r"^    environment:", _job(job), re.MULTILINE), job
     assert re.search(r"environment:\n      name: anaconda\n", _job("upload"))
     assert CODE.count("environment:\n      name:") == 1
+
+
+def test_the_build_job_does_not_use_a_shared_cache():
+    """The build runs the checked-out release source, so it must not restore or save a shared cache."""
+    build = _job("build")
+    assert "cache-environment: false" in build
+    assert "cache-downloads: false" in build
 
 
 def test_the_token_is_never_printed_never_traced_and_never_on_a_command_line():
