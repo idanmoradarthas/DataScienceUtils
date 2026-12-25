@@ -7,8 +7,10 @@ long, one that opens with the package name, one that hides a breaking change beh
 ends with something other than one question, one with Markdown that the platform shows as typed, or one that sounds like
 generated text.
 
-A post writes a command in many ways: on its own line, as inline code, after a label or inside a sentence. The commands
-of the context are found wherever they stand, and anything else that reads as an install command is reported.
+The task block asks for each command on its own line, so a line with a command has to be exactly a documented one, a
+list marker and code marks aside. A command after a label or inside a sentence is therefore reported, whether or not it
+was changed: a reader who copies that line gets more than the command. The documented commands are still found wherever
+they stand, for the checks of the install routes, the length, the highlights and the links.
 
 A failed check is a warning for the person who reads the log, never an automatic rewrite: whether a post is good is a
 matter for the maintainer (and, in the experiment with the models, for the judges), these checks only keep the facts
@@ -38,17 +40,8 @@ PACKAGE_COMMAND = re.compile(
     r"(?=\s+(?!(?:it|this|that|the|them|or|and)\b)[\w\"'\-])"
     r"|bash <\(|irm https?:)"
 )
-# What a line may have before its command: a list marker and a short label ("- **PyPI:** `").
-LEAD = re.compile(r"^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+)?(?:\*\*)?(?:[^:`]{0,40}:(?:\*\*)?(?=\s))?[\s`]*")
-# What may follow a command of the context: punctuation, a closing mark, a remark, or "or"/"and" before another one.
-AFTER_COMMAND = re.compile(r"\s*(?:$|[.,:!?)\]/(#`\"'\u2019\u201d\u2013\u2014\u2192]|-\s|(?:or|and)\b)")
-# A command inside a sentence may also be followed by the rest of the sentence: "run pip install x to get started".
-SENTENCE_GOES_ON = re.compile(
-    r"\s+(?:after|also|alone|as|before|first|for|from|if|in|instead|is|now|on|so|then|to|today|too|when|which|will"
-    r"|with)\b"
-)
-# A shell operator after a command: what follows it is run as well.
-SHELL_CHAIN = re.compile(r"[\s\"']*(?:&&|\|\||[;|&>])[\s`\"']*")
+# What may stand before a command on its own line.
+LIST_MARKER = re.compile(r"^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+)?")
 ROUTE_OF = {
     "bash": "installer",
     "irm": "installer",
@@ -70,8 +63,15 @@ NOTHING_BREAKS = re.compile(
     r"|(?:\bnot|n['\u2019]t)\s+break\b|\bbreaking changes:\s*none\b",
     re.IGNORECASE,
 )
-# Marks that LinkedIn and Facebook show as typed: bold, code, links written as [text](url), headings, "*" bullets.
-MARKDOWN = re.compile(r"\*\*|`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s", re.MULTILINE)
+# Marks that LinkedIn and Facebook show as typed: bold, italics, code, links written as [text](url), headings and
+# "*" bullets. Emphasis needs both marks, outside a word: ds_utils, mean_abs and __init__ are names, not emphasis.
+MARKDOWN = re.compile(
+    r"\*\*|`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s"
+    r"|(?<![\w*])\*[^\s*](?:[^*\n]*[^\s*])?\*(?![\w*])"
+    r"|(?<![\w/])__(?![a-z0-9_]+__(?!\w))[^\s_](?:[^\n]*?[^\s_])?__(?![\w/])"
+    r"|(?<![\w/])_[^\s_](?:[^_\n]*[^\s_])?_(?![\w/])",
+    re.MULTILINE,
+)
 ASK = re.compile(
     r"(please|kindly)?\s*(like|star|share|follow)\b[^.\n]{0,25}\b(this|post|repo|us|project)\b", re.IGNORECASE
 )
@@ -183,50 +183,44 @@ def _without_commands(line: str, found: list[tuple[int, int, str]]) -> str:
     return re.sub(r"`\s*`", "", line)
 
 
-def _goes_on(line: str, end: int, command_starts: set[int], in_sentence: bool) -> bool:
-    """Return whether what follows the command that ends at ``end`` makes it another command than the documented one.
-
-    ``x pandas`` installs one more package and ``x; pip uninstall y`` runs one more command. A second command of the
-    context after ``;`` or ``&&`` is fine, and inside a sentence the sentence may go on.
-    """
-    rest = line[end:]
-    chain = SHELL_CHAIN.match(rest)
-    if chain:
-        following = end + chain.end()
-        return following < len(line) and following not in command_starts
-    if AFTER_COMMAND.match(rest):
-        return False
-    return not (in_sentence and SENTENCE_GOES_ON.match(rest))
+def _own_line(line: str) -> str:
+    """Return what ``line`` holds apart from a list marker and the code marks around it."""
+    return _unfenced(LIST_MARKER.sub("", line, count=1))
 
 
-def _post_commands(post: str, context_commands: Collection[str]) -> list[tuple[str, bool]]:
-    """Return the install commands of ``post`` in order, each with whether it is one of the context, unchanged."""
-    commands: list[tuple[str, bool]] = []
+def _post_commands(post: str, context_commands: Collection[str]) -> list[str]:
+    """Return the install commands of ``post`` in order, changed or not, wherever they stand."""
+    commands: list[str] = []
     for line in post.splitlines():
         found = _known_commands(line, context_commands)
         left = _without_commands(line, found)
-        commands += [(command, True) for _, _, command in found]
         other = [left[match.start() :].split("`")[0].rstrip(" .,;:") for match in PACKAGE_COMMAND.finditer(left)]
-        offset = len(line) - len(LEAD.sub("", line, count=1))  # where a command that starts the line would be
-        starts = {start for start, _, _ in found}
-        other += [
-            line[start:].rstrip("` .,;:")
-            for start, end, _ in found
-            if _goes_on(line, end, starts, in_sentence=start != offset)
-        ]
-        if not other and offset not in starts and COMMAND.match(line[offset:]):
-            other.append(line[offset:].rstrip("` .,;:"))  # a command that installs nothing from the context
-        commands += [(command, False) for command in dict.fromkeys(other)]
+        if not found and not other and COMMAND.match(_own_line(line)):
+            other = [_own_line(line)]  # a command that installs nothing
+        commands += [command for _, _, command in found] + list(dict.fromkeys(other))
     return commands
+
+
+def _not_documented(lines: list[str], context_commands: Collection[str]) -> list[str]:
+    """Return the lines that hold a command and are not exactly one command of the context."""
+    return [
+        line.strip()
+        for line in lines
+        if _own_line(line) not in context_commands and _post_commands(line, context_commands)
+    ]
 
 
 def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
     """Count the list items that are highlights: no link, no command, and not under a line that announces a break."""
-    count, heading = 0, ""
+    count, heading, in_list = 0, "", False
     for line in lines:
         if not LIST_ITEM.match(line):
-            heading = line
-        elif not (
+            if in_list and line[:1].isspace():
+                continue  # the rest of a list item: the heading of the list stays
+            heading, in_list = line, False
+            continue
+        in_list = True
+        if not (
             URL.search(line)
             or PACKAGE_COMMAND.search(line)
             or _known_commands(line, context_commands)
@@ -239,6 +233,20 @@ def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
 def _urls(text: str) -> set[str]:
     """Return the links of ``text`` without the punctuation that ends a sentence."""
     return {url.rstrip(".,;:!?") for url in URL.findall(text)}
+
+
+def _post_links(lines: list[str], context_commands: Collection[str]) -> set[str]:
+    """Return the links of a post as they are written, without those that are part of a command of the context.
+
+    The links are read from the unchanged line: a link is left out only when the whole of it stands in the command.
+    """
+    links: set[str] = set()
+    for line in lines:
+        found = _known_commands(line, context_commands)
+        for match in URL.finditer(line):
+            if not any(start <= match.start() and match.end() <= end for start, end, _ in found):
+                links |= _urls(match.group())
+    return links
 
 
 def counted_length(post: str, install_lines: Collection[str]) -> tuple[int, int]:
@@ -261,27 +269,24 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     context_commands = install_commands(prompt)
     install_lines = set(context_commands)
     allowed_urls = _urls(section(prompt, "links_to_use"))
-    written = _post_commands(post, install_lines)
-    post_commands = [command for command, _ in written]
-    # A command of the context may have a link in it: that link is part of the command, not a link of the post.
-    text_lines = [_without_commands(line, _known_commands(line, install_lines)) for line in lines]
+    post_commands = _post_commands(post, install_lines)
     results: list[PostCheck] = []
 
     def check(text: str, ok: bool, detail: str = "") -> None:
         results.append(PostCheck(bool(ok), text, detail))
 
     # Links: only the ones given, all of them, none in the first two lines (where the reader decides to read on).
-    urls = _urls("\n".join(text_lines))
+    urls = _post_links(lines, install_lines)
     check("links: only the given URLs", urls <= allowed_urls, f"found {sorted(urls)}")
     check("links: all given URLs present", allowed_urls <= urls, f"missing {sorted(allowed_urls - urls)}")
     check("links: none in the first two lines", not URL.search(" ".join(lines[:2])))
 
     # Install routes: commands copied exactly, every route of the context shown, in the order of the context.
-    changed = [command for command, exact in written if not exact]
+    changed = _not_documented(lines, install_lines)
     check(
-        "install commands copied exactly from the context",
-        bool(written) and not changed,
-        f"{len(written)} commands" + (f", not from the context: {changed}" if changed else ""),
+        "install commands copied exactly from the context, each on its own line",
+        bool(post_commands) and not changed,
+        f"{len(post_commands)} commands" + (f", lines to look at: {changed}" if changed else ""),
     )
     package_commands = [command for command in context_commands if _installs_package(command)]
     shown_commands = [command for command in post_commands if _installs_package(command)]
