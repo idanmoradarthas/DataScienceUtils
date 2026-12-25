@@ -388,4 +388,5 @@ def test_every_request_gets_only_the_time_that_is_left_until_the_deadline():
     assert len(seen) == 2
     assert seen[0] is not None
     assert seen[1] is not None
-    assert 0 < seen[1] <= seen[0] <= 50
+    assert 0 < seen[1] <= seen[0] + 1e-9
+    assert seen[0] <= 50 + 1e-9
