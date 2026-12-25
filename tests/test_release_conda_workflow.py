@@ -130,7 +130,9 @@ def test_the_name_lists_it_third_and_says_what_it_does_and_when_to_run_it():
     assert name
     assert name.group(1).startswith("3. Release")
     assert "conda" in name.group(1).lower()
-    assert "anaconda.org" in name.group(1).lower()
+    assert name.group(1) == (
+        "3. Release - Publish the conda packages to Anaconda.org (run after the release page is created)"
+    )
     assert "release page is created" in name.group(1).lower()
     assert WORKFLOW.name == "release-conda.yml"
 
