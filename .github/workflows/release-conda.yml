@@ -228,14 +228,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # The source that is built: the commit of the tag, which the plan resolved.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-          path: release-source
-          fetch-depth: 1
-          persist-credentials: false
-
       - name: Install conda-build
         uses: mamba-org/setup-micromamba@v3
         with:
@@ -252,7 +244,7 @@ jobs:
       - name: Build the package
         shell: bash -el {0}
         run: |
-          conda build --python "$PYTHON" release-source/data-science-utils \
+          conda build --python "$PYTHON" data-science-utils \
             -c conda-forge --override-channels \
             --output-folder outputdir --package-format 1
 
