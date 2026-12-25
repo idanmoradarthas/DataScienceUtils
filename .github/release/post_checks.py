@@ -31,17 +31,24 @@ from post_prompts import (
 
 # The first word of a line that is a command to type, in the documentation and in a post.
 COMMAND = re.compile(r"^\s*(?:pip3?|uv|conda|mamba|bash|irm)\s")
-# The start of an install command anywhere in a line. It needs an argument: "pip install or conda" and "just pip
-# install it" are ways of speaking, not commands.
-INSTALL_START = re.compile(
-    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv pip|uv) (?:install|add)"
+# The start of a command that installs or changes a package, anywhere in a line. It needs an argument: "pip install or
+# conda" and "just pip install it" are ways of speaking, not commands.
+PACKAGE_COMMAND = re.compile(
+    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv pip|uv) (?:install|add|uninstall|remove|create|update|upgrade)"
     r"(?=\s+(?!(?:it|this|that|the|them|or|and)\b)[\w\"'\-])"
     r"|bash <\(|irm https?:)"
 )
 # What a line may have before its command: a list marker and a short label ("- **PyPI:** `").
 LEAD = re.compile(r"^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+)?(?:\*\*)?(?:[^:`]{0,40}:(?:\*\*)?(?=\s))?[\s`]*")
-# What may follow a command that starts a line: punctuation, a remark or another command, but not one more argument.
-AFTER_COMMAND = re.compile(r"\s*(?:$|[.,;:!?)|/(#`\u2013\u2014]|-\s|(?:or|and)\b)")
+# What may follow a command of the context: punctuation, a closing mark, a remark, or "or"/"and" before another one.
+AFTER_COMMAND = re.compile(r"\s*(?:$|[.,:!?)\]/(#`\"'\u2019\u201d\u2013\u2014\u2192]|-\s|(?:or|and)\b)")
+# A command inside a sentence may also be followed by the rest of the sentence: "run pip install x to get started".
+SENTENCE_GOES_ON = re.compile(
+    r"\s+(?:after|also|alone|as|before|first|for|from|if|in|instead|is|now|on|so|then|to|today|too|when|which|will"
+    r"|with)\b"
+)
+# A shell operator after a command: what follows it is run as well.
+SHELL_CHAIN = re.compile(r"[\s\"']*(?:&&|\|\||[;|&>])[\s`\"']*")
 ROUTE_OF = {
     "bash": "installer",
     "irm": "installer",
@@ -57,6 +64,12 @@ LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d{1,2}[.)])\s")
 LIST_NUMBER = re.compile(r"^\s*\d{1,2}[.)](?=\s)", re.MULTILINE)
 # A list under such a line is the list of what breaks, not the highlights of the release.
 BREAKING_HEADING = re.compile(r"\b(?:break|breaks|breaking)\b|no longer|before you upgrade|heads[- ]up", re.IGNORECASE)
+# "No breaking changes" and "nothing breaks" announce no such list.
+NOTHING_BREAKS = re.compile(
+    r"\b(?:no|zero|without(?: any)?)\s+(?:\w+\s+)?break(?:s|ing)\b|\bnothing\b[^.:]{0,30}\bbreak(?:s|ing)?\b"
+    r"|(?:\bnot|n['\u2019]t)\s+break\b|\bbreaking changes:\s*none\b",
+    re.IGNORECASE,
+)
 # Marks that LinkedIn and Facebook show as typed: bold, code, links written as [text](url), headings, "*" bullets.
 MARKDOWN = re.compile(r"\*\*|`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s", re.MULTILINE)
 ASK = re.compile(
@@ -170,6 +183,22 @@ def _without_commands(line: str, found: list[tuple[int, int, str]]) -> str:
     return re.sub(r"`\s*`", "", line)
 
 
+def _goes_on(line: str, end: int, command_starts: set[int], in_sentence: bool) -> bool:
+    """Return whether what follows the command that ends at ``end`` makes it another command than the documented one.
+
+    ``x pandas`` installs one more package and ``x; pip uninstall y`` runs one more command. A second command of the
+    context after ``;`` or ``&&`` is fine, and inside a sentence the sentence may go on.
+    """
+    rest = line[end:]
+    chain = SHELL_CHAIN.match(rest)
+    if chain:
+        following = end + chain.end()
+        return following < len(line) and following not in command_starts
+    if AFTER_COMMAND.match(rest):
+        return False
+    return not (in_sentence and SENTENCE_GOES_ON.match(rest))
+
+
 def _post_commands(post: str, context_commands: Collection[str]) -> list[tuple[str, bool]]:
     """Return the install commands of ``post`` in order, each with whether it is one of the context, unchanged."""
     commands: list[tuple[str, bool]] = []
@@ -177,16 +206,17 @@ def _post_commands(post: str, context_commands: Collection[str]) -> list[tuple[s
         found = _known_commands(line, context_commands)
         left = _without_commands(line, found)
         commands += [(command, True) for _, _, command in found]
-        other = [left[match.start() :].split("`")[0].rstrip(" .,;:") for match in INSTALL_START.finditer(left)]
-        start_of_command = LEAD.sub("", line, count=1)
-        offset = len(line) - len(start_of_command)
-        end = next((end for start, end, _ in found if start == offset), None)
-        if end is not None:
-            if not AFTER_COMMAND.match(line[end:]):
-                other.append(line[offset:].rstrip("` "))  # "pip install data-science-utils pandas"
-        elif not other and COMMAND.match(start_of_command):
-            other.append(start_of_command.rstrip("` .,;:"))  # a command that installs nothing from the context
-        commands += [(command, False) for command in other]
+        other = [left[match.start() :].split("`")[0].rstrip(" .,;:") for match in PACKAGE_COMMAND.finditer(left)]
+        offset = len(line) - len(LEAD.sub("", line, count=1))  # where a command that starts the line would be
+        starts = {start for start, _, _ in found}
+        other += [
+            line[start:].rstrip("` .,;:")
+            for start, end, _ in found
+            if _goes_on(line, end, starts, in_sentence=start != offset)
+        ]
+        if not other and offset not in starts and COMMAND.match(line[offset:]):
+            other.append(line[offset:].rstrip("` .,;:"))  # a command that installs nothing from the context
+        commands += [(command, False) for command in dict.fromkeys(other)]
     return commands
 
 
@@ -198,9 +228,9 @@ def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
             heading = line
         elif not (
             URL.search(line)
-            or INSTALL_START.search(line)
+            or PACKAGE_COMMAND.search(line)
             or _known_commands(line, context_commands)
-            or BREAKING_HEADING.search(heading)
+            or (BREAKING_HEADING.search(heading) and not NOTHING_BREAKS.search(heading))
         ):
             count += 1
     return count

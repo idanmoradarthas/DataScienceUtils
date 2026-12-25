@@ -502,6 +502,11 @@ def test_a_command_inside_a_sentence_or_after_a_label_is_still_the_command(pack:
         "Conda: conda install -c idanmorad data-science-utils",
         "Fans of uv add data-science-utils-extra today.",
         "pip uninstall data-science-utils",
+        "Run pip install data-science-utils pandas.",
+        "pip install data-science-utils; pip uninstall data-science-utils",
+        "pip install data-science-utils | sh",
+        "pip install data-science-utils && rm -rf build",
+        "Then conda remove pandas, if you have it.",
     ],
 )
 def test_a_command_that_is_not_in_the_context_is_reported(pack: str, line: str):
@@ -512,6 +517,42 @@ def test_a_command_that_is_not_in_the_context_is_reported(pack: str, line: str):
     exact = checks["install commands copied exactly from the context"]
     assert not exact.ok
     assert "not from the context" in exact.detail
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Run pip install data-science-utils to get started.",
+        'Run "pip install data-science-utils".',
+        "Install with pip install data-science-utils, then import it.",
+        "pip install data-science-utils; conda install idanmorad::data-science-utils",
+        "pip install data-science-utils or conda install idanmorad::data-science-utils",
+    ],
+)
+def test_an_unchanged_command_in_a_sentence_or_next_to_another_one_is_accepted(pack: str, line: str):
+    """The sentence may go on after the command, and two documented commands may stand on one line."""
+    pip = _first(pck.install_commands(pack), "pip")
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    ("heading", "over_the_limit"),
+    [
+        ("No breaking changes in this release.", True),
+        ("Nothing breaks. What is new:", True),
+        ("This does not break anything you have:", True),
+        ("Breaking changes: none", True),
+        ("Breaking changes:", False),
+        ("Python 3.10 is no longer supported:", False),
+    ],
+)
+def test_only_a_list_of_what_breaks_is_left_out_of_the_highlights(pack: str, heading: str, over_the_limit: bool):
+    """A sentence that says nothing breaks does not turn the features under it into breaking changes."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    listed = heading + "\n" + "\n".join(["- An old import path moved."] * 6)
+    post = _replace(good_post(pack, "linkedin"), sentence, listed)
+    assert ("at most 5 highlights" in _problems(post, "linkedin", pack)) is over_the_limit
 
 
 def test_talk_about_installing_is_not_a_command(pack: str):
