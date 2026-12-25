@@ -29,6 +29,10 @@ updates:
     schedule:
       interval: "weekly"
     versioning-strategy: "increase-if-necessary"
+    ignore:
+      # pyparsing is pinned below 3.3 for pydotplus compatibility; see
+      # issue #168 for removing pydotplus, after which this can go.
+      - dependency-name: "pyparsing"
     groups:
       python:
         patterns:
