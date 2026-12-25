@@ -224,10 +224,16 @@ def test_the_anaconda_token_is_in_one_step_of_one_job_and_the_environment_is_the
 
 
 def test_the_build_job_does_not_use_a_shared_cache():
-    """The build runs the checked-out release source, so it must not restore or save a shared cache."""
+    """The build runs the checked-out release source, so it must not restore or save a shared cache.
+
+    The workflow as a whole may not read or write the Actions cache either (``cache-mode: none``), and no
+    job overrides that, so nothing that runs here can leave files in the cache of the default branch.
+    """
     build = _job("build")
     assert "cache-environment: false" in build
     assert "cache-downloads: false" in build
+    assert re.search(r"^cache-mode: none$", TEXT, re.MULTILINE)
+    assert TEXT.count("cache-mode:") == 1
 
 
 def test_the_token_is_never_printed_never_traced_and_never_on_a_command_line():
