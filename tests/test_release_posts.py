@@ -571,6 +571,22 @@ def test_a_documented_command_that_shares_its_line_is_recognized_and_reported(pa
     assert pck._post_commands(line, set(commands)) == [_first(commands, word) for word in words]
 
 
+def test_commands_of_one_line_are_read_in_the_order_they_stand(pack: str):
+    """A conda command before the documented pip one shows conda first, so the order of the routes is wrong."""
+    commands = pck.install_commands(pack)
+    pip, conda = _first(commands, "pip"), _first(commands, "conda")
+    other = "conda install data-science-utils"
+    assert pck._post_commands(f"{other}; {pip}", set(commands)) == [other, pip]
+    # Two undocumented ones: the first must not take the package name of the second with it.
+    dependency, upgrade = "conda install conda-forge::umap-learn", "pip install -U data-science-utils"
+    assert pck._post_commands(f"{dependency}; {upgrade}", set(commands)) == [dependency, upgrade]
+    post = _replace(good_post(pack, "linkedin"), f"{pip}\n{conda}", f"{other}; {pip}\n{conda}")
+    assert _problems(post, "linkedin", pack) == [
+        EXACT_COMMANDS,
+        "install routes in the order of the context (the preferred route first)",
+    ]
+
+
 def test_a_link_is_read_as_written_also_where_it_runs_into_a_command(pack: str):
     """Leaving the command out first would turn this unknown address into the approved release page."""
     post = good_post(pack, "linkedin") + f"\n{RELEASE_URL}.pip install data-science-utils"
@@ -626,6 +642,8 @@ def test_emoji_count_and_the_marks_around_a_command_do_not(pack: str, line: str,
         ("Breaking changes: none", True),
         ("Breaking changes:", False),
         ("Python 3.10 is no longer supported:", False),
+        ("What no longer works:", False),
+        ("You no longer need to:", True),
     ],
 )
 def test_only_a_list_of_what_breaks_is_left_out_of_the_highlights(pack: str, heading: str, over_the_limit: bool):
@@ -662,6 +680,7 @@ def test_highlights_are_list_items_that_are_no_link_no_command_and_no_breaking_c
     ("old", "new"),
     [
         ("What you can do now:", "**What you can do now:**"),
+        ("What you can do now:", "***What you can do now:***"),
         ("What you can do now:", "## What you can do now:"),
         ("- Trust mean_abs", "* Trust mean_abs"),
         ("What you can do now:", "__What you can do now:__"),
@@ -679,7 +698,10 @@ def test_markdown_is_reported_because_the_platform_shows_it_as_typed(pack: str, 
 
 def test_names_and_patterns_with_underscores_or_asterisks_are_not_markdown(pack: str):
     """Emphasis needs a pair of marks around words; these are how code and files are written."""
-    names = "Names such as ds_utils, mean_abs and __init__, files such as *.py and *.md, or 2 * 3 * 4."
+    names = (
+        "Names such as ds_utils, mean_abs and __init__, files such as *.py and *.md, or 2 * 3 * 4.\n"
+        "Pass **kwargs to it, compute 2 ** 3, or read **/*.py and **/*.md files."
+    )
     post = _replace(good_post(pack, "linkedin"), "What you can do now:", f"{names}\nWhat you can do now:")
     assert not any(text.startswith("plain text") for text in _problems(post, "linkedin", pack))
 

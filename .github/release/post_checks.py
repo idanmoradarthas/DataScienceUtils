@@ -56,8 +56,13 @@ URL = re.compile(r"https?://[^\s)>\]]+")
 HASHTAG = re.compile(r"(?<!\w)#[A-Za-z]")
 LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d{1,2}[.)])\s")
 LIST_NUMBER = re.compile(r"^\s*\d{1,2}[.)](?=\s)", re.MULTILINE)
-# A list under such a line is the list of what breaks, not the highlights of the release.
-BREAKING_HEADING = re.compile(r"\b(?:break|breaks|breaking)\b|no longer|before you upgrade|heads[- ]up", re.IGNORECASE)
+# A list under such a line is the list of what breaks, not the highlights of the release. "no longer" counts only with
+# a word such as "supported": "You no longer need to:" opens a list of benefits.
+BREAKING_HEADING = re.compile(
+    r"\b(?:break|breaks|breaking)\b|no longer (?:supported|available|accepted|included|maintained|works?|exists?)\b"
+    r"|before you upgrade|heads[- ]up",
+    re.IGNORECASE,
+)
 # "No breaking changes" and "nothing breaks" announce no such list.
 NOTHING_BREAKS = re.compile(
     r"\b(?:no|zero|without(?: any)?)\s+(?:\w+\s+)?break(?:s|ing)\b|\bnothing\b[^.:]{0,30}\bbreak(?:s|ing)?\b"
@@ -67,7 +72,8 @@ NOTHING_BREAKS = re.compile(
 # Marks that LinkedIn and Facebook show as typed: bold, italics, code, links written as [text](url), headings and
 # "*" bullets. Emphasis needs both marks, outside a word: ds_utils, mean_abs and __init__ are names, not emphasis.
 MARKDOWN = re.compile(
-    r"\*\*|`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s"
+    r"`|\]\(https?:|^\s*#{1,6}\s|^\s*\*\s"
+    r"|(?<![\w*])\*{2,3}[^\s*](?:[^\n]*?[^\s*])?\*{2,3}(?![\w*])"
     r"|(?<![\w*])\*[^\s*](?:[^*\n]*[^\s*])?\*(?![\w*])"
     r"|(?<![\w/])__(?![a-z0-9_]+__(?!\w))[^\s_](?:[^\n]*?[^\s_])?__(?![\w/])"
     r"|(?<![\w/])_[^\s_](?:[^_\n]*[^\s_])?_(?![\w/])",
@@ -194,11 +200,17 @@ def _post_commands(post: str, context_commands: Collection[str]) -> list[str]:
     commands: list[str] = []
     for line in post.splitlines():
         found = _known_commands(line, context_commands)
-        left = _without_commands(line, found)
-        other = [left[match.start() :].split("`")[0].rstrip(" .,;:") for match in PACKAGE_COMMAND.finditer(left)]
+        masked = line
+        for start, end, _ in found:  # filler of the same length: the positions stay those of the line
+            masked = masked[:start] + "`" * (end - start) + masked[end:]
+        starts = [match.start() for match in PACKAGE_COMMAND.finditer(masked)]
+        other = [  # each one ends where the next one, or a documented one, starts
+            (start, masked[start:end].split("`")[0].rstrip(" .,;:"))
+            for start, end in zip(starts, [*starts[1:], len(masked)])
+        ]
         if not found and not other and COMMAND.match(_own_line(line)):
-            other = [_own_line(line)]  # a command that installs nothing
-        commands += [command for _, _, command in found] + list(dict.fromkeys(other))
+            other = [(0, _own_line(line))]  # a command that installs nothing
+        commands += [command for _, command in sorted([(start, command) for start, _, command in found] + other)]
     return commands
 
 
