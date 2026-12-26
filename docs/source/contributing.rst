@@ -27,8 +27,10 @@ How to Contribute
 
 Coding Guidelines
 =================
-We follow the `Python Software Foundation Code of Conduct <http://www.python.org/psf/codeofconduct/>`_ and
-the `Matplotlib Coding Guidelines <https://matplotlib.org/stable/devel/coding_guide.html>`_. Please adhere to
+We follow the project's `Code of Conduct
+<https://github.com/idanmoradarthas/DataScienceUtils/blob/master/CODE_OF_CONDUCT.md>`_
+(the Contributor Covenant) and the `Matplotlib Coding Guidelines
+<https://matplotlib.org/stable/devel/coding_guide.html>`_. Please adhere to
 these guidelines in your contributions.
 
 Agent skills

@@ -1,0 +1,43 @@
+# Dependabot version updates.
+#
+# Python dependencies live in pyproject.toml (runtime bounds, the `test`
+# extra, and the `dev` dependency group) and in the pinned
+# requirements-docs.txt and requirements-skills.txt files, all in the
+# repository root, so a single `pip` entry covers them.
+#
+# `versioning-strategy: increase-if-necessary` keeps the library's minimum
+# dependency bounds (for example `numpy>=1.26.3`) untouched: a bound is only
+# raised when the current one no longer allows the new version. Pinned
+# development, documentation, and skills tools are still updated.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: "increase-if-necessary"
+    ignore:
+      # pyparsing is pinned below 3.3 for pydotplus compatibility; see
+      # issue #168 for removing pydotplus, after which this can go.
+      - dependency-name: "pyparsing"
+    groups:
+      python:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "build"
