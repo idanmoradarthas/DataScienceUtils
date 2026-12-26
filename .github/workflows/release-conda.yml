@@ -62,6 +62,11 @@ on:
 permissions:
   contents: read
 
+# This workflow uses no cache, and no job of it may read or write one: code that runs here (the source of the
+# release tag, packages from conda-forge) must not be able to leave files in the cache of the default branch
+# for a later workflow to restore.
+cache-mode: none
+
 concurrency:
   group: release-conda
   cancel-in-progress: false
