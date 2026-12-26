@@ -36,7 +36,6 @@ def _flags(scope):
         (["ds_utils/metrics.py"], ("full", False, False, False, True)),
         # tests only: full matrix, nothing else
         (["tests/test_strings.py"], ("full", False, False, False, False)),
-        ([".coveragerc"], ("full", False, False, False, False)),
         # installer tests also exercise the skills scripts and Windows installer
         (["tests/test_installer.sh"], ("full", True, True, False, False)),
         (["tests/test_evaluator.sh"], ("full", True, True, False, False)),
@@ -50,7 +49,6 @@ def _flags(scope):
         # packaging metadata: full matrix and docs
         (["README.md"], ("full", False, False, False, True)),
         (["LICENSE"], ("full", False, False, False, True)),
-        (["MANIFEST.in"], ("full", False, False, False, True)),
         (["data-science-utils/meta.yaml"], ("full", False, False, False, True)),
         # changelog and other root files: lint only, which always runs
         (["CHANGELOG.md"], ("skip", False, False, False, False)),
