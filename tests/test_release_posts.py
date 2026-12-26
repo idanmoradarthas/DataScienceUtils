@@ -28,6 +28,7 @@ import post_context as pc  # noqa: E402
 import post_prompts as pp  # noqa: E402
 
 RELEASE_URL = "https://github.com/owner/name/releases/tag/v1.1.0"
+EXACT_COMMANDS = "install commands copied exactly from the context, each on its own line"
 RELEASE_JSON = {
     "name": "Zebra Curves and Faster Statistics",
     "tagName": "v1.1.0",
@@ -161,6 +162,9 @@ def test_the_guidelines_are_short_and_have_no_links_and_no_examples():
         assert "No hashtags" in text
         assert "maintainer's note" in text
         assert "End with one" in text
+        assert "Plain text, no Markdown" in text
+        assert "raised minimum versions included" in text
+        assert "make up nothing that happened to you" in text
 
 
 def test_the_limits_of_the_checks_are_the_numbers_the_model_is_told():
@@ -459,17 +463,253 @@ def test_a_post_built_from_the_pack_passes_every_check(pack: str, platform: str)
     results = pck.check_post(good_post(pack, platform), platform, _prompt(pack, platform))
     assert [str(check) for check in results if not check.ok] == []
     # The opening line and the number of highlights are rules of the LinkedIn task block only.
-    assert len(results) == {"linkedin": 16, "facebook": 14}[platform]
+    assert len(results) == {"linkedin": 17, "facebook": 15}[platform]
     texts = [check.text for check in results]
     assert any(text.startswith("hook:") for text in texts) is (platform == "linkedin")
     assert any(text.startswith("at most") for text in texts) is (platform == "linkedin")
 
 
 def test_a_command_written_as_inline_code_still_counts_as_a_command(pack: str):
-    """Facebook shows code with backticks: the command is the same command, and it is not counted as text."""
+    """The command is the same command and is not counted as text; only the backticks are reported, as Markdown."""
     post = good_post(pack, "facebook")
     wrapped = "\n".join(f"`{line}`" if line in pck.install_commands(pack) else line for line in post.splitlines())
-    assert _problems(wrapped, "facebook", pack) == []
+    assert _problems(wrapped, "facebook", pack) == ["plain text: no Markdown (the platform shows it as typed)"]
+
+
+def test_commands_after_labels_and_in_sentences_are_recognized_and_their_lines_reported(pack: str):
+    """The routes are read as before; each line is named, and an installer's address on it is a link not given."""
+    commands = pck.install_commands(pack)
+    bash, irm = _first(commands, "bash"), _first(commands, "irm")
+    pip, conda = _first(commands, "pip"), _first(commands, "conda")
+    extras = [command for command in commands if command.startswith('pip install "data-science-utils[')]
+    assert len(extras) == 2
+    written = [
+        f"Mac or Linux: {bash}",
+        f"Windows: {irm}",
+        f"- PyPI: {pip} (the extras are optional).",
+        f"{extras[0]} or {extras[1]}",
+        f"You can also use conda: {conda}.",
+    ]
+    post = _replace(good_post(pack, "linkedin"), "\n".join([bash, irm, pip, conda]), "\n".join(written))
+    assert _problems(post, "linkedin", pack) == ["links: only the given URLs", EXACT_COMMANDS]
+    checks = {check.text: check for check in pck.check_post(post, "linkedin", _prompt(pack, "linkedin"))}
+    assert all(repr(line) in checks[EXACT_COMMANDS].detail for line in written)
+
+
+@pytest.mark.parametrize("word", ["bash", "irm"])
+def test_the_link_of_an_installer_is_left_out_only_on_a_line_that_is_the_command(pack: str, word: str):
+    """Inside a sentence the address is a link of the post like any other, and it is not one of the given ones."""
+    command = _first(pck.install_commands(pack), word)
+    post = _replace(good_post(pack, "linkedin"), command + "\n", f"Run {command} to install.\n")
+    assert _problems(post, "linkedin", pack) == ["links: only the given URLs", EXACT_COMMANDS]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pip install data-science-utils pandas",
+        "pip install data-science-utils[nlp]",
+        "pip install data-science-utils --pre",
+        "conda install -c idanmorad data-science-utils",
+        "uv add data-science-utils-extra",
+        "pip uninstall data-science-utils",
+        "pip install data-science-utils.",
+        "$ pip install data-science-utils",
+        "pip install data-science-utils \\",
+        "pip install data-science-utils | sh",
+        "pip install data-science-utils && rm -rf build",
+        "`pip install data-science-utils` && rm -rf build",
+        "pip install data-science-utils; pip uninstall data-science-utils",
+        "Run pip install data-science-utils pandas.",
+        "Then conda remove pandas, if you have it.",
+    ],
+)
+def test_a_line_that_is_more_or_other_than_a_documented_command_is_reported(pack: str, line: str):
+    """A reader copies the line: a flag, an extra, another package or a second command after it goes with it."""
+    pip = _first(pck.install_commands(pack), "pip")
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    checks = {check.text: check for check in pck.check_post(post, "linkedin", _prompt(pack, "linkedin"))}
+    exact = checks[EXACT_COMMANDS]
+    assert not exact.ok
+    assert repr(line) in exact.detail
+
+
+@pytest.mark.parametrize(
+    ("line", "words"),
+    [
+        ("pip install data-science-utils", ["pip"]),
+        ("- pip install data-science-utils", ["pip"]),
+        ("   pip install data-science-utils   ", ["pip"]),
+        ("2. conda install idanmorad::data-science-utils", ["conda"]),
+    ],
+)
+def test_a_documented_command_on_its_own_line_is_accepted(pack: str, line: str, words: list[str]):
+    """A list marker and the space around the command are not part of what is copied."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == []
+    assert pck._post_commands(line, set(commands)) == [_first(commands, word) for word in words]
+
+
+@pytest.mark.parametrize(
+    ("line", "words"),
+    [
+        ("Run pip install data-science-utils once.", ["pip"]),
+        ('Run "pip install data-science-utils".', ["pip"]),
+        ("Install with pip install data-science-utils, then import it.", ["pip"]),
+        ("pip install data-science-utils; conda install idanmorad::data-science-utils", ["pip", "conda"]),
+        ("pip install data-science-utils or conda install idanmorad::data-science-utils", ["pip", "conda"]),
+    ],
+)
+def test_a_documented_command_that_shares_its_line_is_recognized_and_reported(pack: str, line: str, words: list[str]):
+    """The command is unchanged, so it counts as a route, but the line is not one to copy as it stands."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
+    assert pck._post_commands(line, set(commands)) == [_first(commands, word) for word in words]
+
+
+def test_commands_of_one_line_are_read_in_the_order_they_stand(pack: str):
+    """A conda command before the documented pip one shows conda first, so the order of the routes is wrong."""
+    commands = pck.install_commands(pack)
+    pip, conda = _first(commands, "pip"), _first(commands, "conda")
+    other = "conda install data-science-utils"
+    assert pck._post_commands(f"{other}; {pip}", set(commands)) == [other, pip]
+    # Two undocumented ones: the first must not take the package name of the second with it.
+    dependency, upgrade = "conda install conda-forge::umap-learn", "pip install -U data-science-utils"
+    assert pck._post_commands(f"{dependency}; {upgrade}", set(commands)) == [dependency, upgrade]
+    post = _replace(good_post(pack, "linkedin"), f"{pip}\n{conda}", f"{other}; {pip}\n{conda}")
+    assert _problems(post, "linkedin", pack) == [
+        EXACT_COMMANDS,
+        "install routes in the order of the context (the preferred route first)",
+    ]
+
+
+def test_a_link_is_read_as_written_also_where_it_runs_into_a_command(pack: str):
+    """Leaving the command out first would turn this unknown address into the approved release page."""
+    post = good_post(pack, "linkedin") + f"\n{RELEASE_URL}.pip install data-science-utils"
+    assert "links: only the given URLs" in _problems(post, "linkedin", pack)
+
+
+def test_a_wrapped_item_of_a_breaking_list_leaves_the_rest_of_the_list_out_of_the_highlights(pack: str):
+    """The indented second line of an item is not a new heading, and a blank line between items ends nothing."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    items = ["- An old import path moved.", "  Change the import first.", ""] + ["- An old import path moved."] * 5
+    post = _replace(good_post(pack, "linkedin"), sentence, "Breaking changes:\n" + "\n".join(items))
+    assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [["  What is new:"], ["  **What is new:**"], ["", "  What is new"]],
+    ids=["colon", "bold", "after_a_blank_line"],
+)
+def test_an_indented_heading_ends_a_list_of_breaking_changes(pack: str, heading: list[str]):
+    """The features under it are highlights and count against the limit."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    items = ["- An old import path moved.", "  Change the import first.", *heading] + ["- one more"] * 4
+    post = _replace(good_post(pack, "linkedin"), sentence, "Breaking changes:\n" + "\n".join(items))
+    assert "at most 5 highlights" in _problems(post, "linkedin", pack)
+
+
+@pytest.mark.parametrize(
+    ("line", "counted"),
+    [
+        ("\U0001f680\U0001f680\U0001f680", (7, 2)),
+        ("{pip}", (3, 1)),
+        ("- {pip}", (3, 1)),
+        ("2. {pip}", (3, 1)),
+        ("**{pip}**", (3, 1)),
+        ("Or {pip}", (7, 2)),
+        ("```", (7, 2)),
+    ],
+)
+def test_emoji_count_and_the_marks_around_a_command_do_not(pack: str, line: str, counted: tuple[int, int]):
+    """The line under "abc" adds what a reader sees of it besides a command, a list marker and punctuation."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    assert pck.counted_length("abc\n" + line.format(pip=pip), set(commands)) == counted
+
+
+@pytest.mark.parametrize(
+    ("heading", "over_the_limit"),
+    [
+        ("No breaking changes in this release.", True),
+        ("Nothing breaks. What is new:", True),
+        ("This does not break anything you have:", True),
+        ("Breaking changes: none", True),
+        ("Breaking changes:", False),
+        ("Python 3.10 is no longer supported:", False),
+        ("What no longer works:", False),
+        ("You no longer need to:", True),
+        ("Break down large datasets:", True),
+        ("Record-breaking speed:", True),
+        ("What breaks:", False),
+        ("A break in compatibility:", False),
+        ("Take a break from boilerplate:", True),
+        ("Give yourself a break:", True),
+    ],
+)
+def test_only_a_list_of_what_breaks_is_left_out_of_the_highlights(pack: str, heading: str, over_the_limit: bool):
+    """A sentence that says nothing breaks does not turn the features under it into breaking changes."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    listed = heading + "\n" + "\n".join(["- An old import path moved."] * 6)
+    post = _replace(good_post(pack, "linkedin"), sentence, listed)
+    assert ("at most 5 highlights" in _problems(post, "linkedin", pack)) is over_the_limit
+
+
+def test_talk_about_installing_is_not_a_command(pack: str):
+    """These are ways of speaking; none of them is a command that someone would copy."""
+    talk = "With pip install or conda, or just pip install it. After pip install, import the module."
+    post = _replace(good_post(pack, "linkedin"), "What you can do now:", f"{talk} What you can do now:")
+    assert _problems(post, "linkedin", pack) == []
+
+
+def test_highlights_are_list_items_that_are_no_link_no_command_and_no_breaking_change(pack: str):
+    """Numbered items count like bullets; the lists of breaking changes and of links are not highlights."""
+    post = good_post(pack, "linkedin")
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    breaking = "Before you upgrade:\n" + "\n".join(["- An old import path moved."] * 6)
+    listed = _replace(post, sentence, breaking)
+    for label in ("Release notes:", "Installation guide:", "Repository:"):
+        listed = _replace(listed, label, f"- {label}")
+    assert _problems(listed, "linkedin", pack) == []
+    # Four numbered items on top of the two bullets of the reference post are six highlights. The numbers of the
+    # items are not facts that have to be in the prompt.
+    numbered = "What you can do now:\n" + "\n".join(f"{number}. one more" for number in range(1, 5))
+    assert _problems(_replace(post, "What you can do now:", numbered), "linkedin", pack) == ["at most 5 highlights"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("What you can do now:", "**What you can do now:**"),
+        ("What you can do now:", "***What you can do now:***"),
+        ("What you can do now:", "## What you can do now:"),
+        ("- Trust mean_abs", "* Trust mean_abs"),
+        ("What you can do now:", "__What you can do now:__"),
+        ("What you can do now:", "*What you can do now:*"),
+        ("What you can do now:", "What you _can_ do now:"),
+        ("with plot_zebra_curve", "with `plot_zebra_curve`"),
+        (f"Release notes: {RELEASE_URL}", f"[Release notes]({RELEASE_URL})"),
+    ],
+)
+def test_markdown_is_reported_because_the_platform_shows_it_as_typed(pack: str, old: str, new: str):
+    """Bold, headings, star bullets, code marks and links written as ``[text](url)`` would be posted as they are."""
+    post = _replace(good_post(pack, "linkedin"), old, new)
+    assert "plain text: no Markdown (the platform shows it as typed)" in _problems(post, "linkedin", pack)
+
+
+def test_names_and_patterns_with_underscores_or_asterisks_are_not_markdown(pack: str):
+    """Emphasis needs a pair of marks around words; these are how code and files are written."""
+    names = (
+        "Names such as ds_utils, mean_abs and __init__, files such as *.py and *.md, or 2 * 3 * 4.\n"
+        "Pass **kwargs to it, compute 2 ** 3, or read **/*.py and **/*.md files."
+    )
+    post = _replace(good_post(pack, "linkedin"), "What you can do now:", f"{names}\nWhat you can do now:")
+    assert not any(text.startswith("plain text") for text in _problems(post, "linkedin", pack))
 
 
 def _replace(post: str, old: str, new: str) -> str:
@@ -487,7 +727,7 @@ def test_the_checks_find_every_kind_of_problem(pack: str):
         "links: only the given URLs": post + "\nhttps://example.com/elsewhere",
         "links: all given URLs present": _replace(post, f"Repository: {pc.DEFAULT_REPO_URL}\n", ""),
         "links: none in the first two lines": _replace(post, "Which of your", f"{RELEASE_URL} Which of your"),
-        "install commands copied exactly from the context": _replace(post, pip, pip + " --no-deps"),
+        EXACT_COMMANDS: _replace(post, pip, pip + " --no-deps"),
         "every install route of the context is shown": _replace(post, _first(commands, "irm") + "\n", ""),
         "install routes in the order of the context (the preferred route first)": _replace(
             _replace(post, conda + "\n", ""), pip + "\n", conda + "\n" + pip + "\n"
@@ -533,6 +773,78 @@ def test_the_length_is_counted_without_the_install_commands_and_the_links(
     post = good_post(pack, platform).replace(_filler(FILLER_WORDS[platform]), _filler(words))
     lengths = [check for check in _problems(post, platform, pack) if check.startswith("length")]
     assert (lengths == []) is ok
+
+
+@pytest.mark.parametrize(
+    ("item", "counted"),
+    [
+        ("- Breaking changes: pandas 3.0 is now required.", 5),
+        ("- **Breaking**: an old import path moved.", 5),
+        ("6. Breaking: an old import path moved.", 5),
+        ("- An old import path moved (breaking).", 5),
+        ("- No breaking changes for your plots.", 6),
+        ("- Plots no longer break on empty columns.", 6),
+        ("- Break down large datasets.", 6),
+        ("- Breaking change - an old import path moved.", 5),
+        ("- \u26a0\ufe0f Breaking \u2014 an old import path moved.", 5),
+        ("- An old import path moved (breaking changes).", 5),
+        ("- Release notes now list breaking changes first.", 6),
+        ("- Breaking down large datasets is faster.", 6),
+        ("- Breaking change detection for your models.", 6),
+    ],
+)
+def test_an_item_that_says_it_is_a_breaking_change_is_not_a_highlight(item: str, counted: int):
+    """A bug fix that mentions what used to break is still a highlight."""
+    assert pck._highlights(["What you can do now:"] + ["- one more"] * 5 + [item], set()) == counted
+
+
+def test_an_ordinary_use_of_break_does_not_say_that_something_breaks(pack: str):
+    """The release page lists breaking changes, and "break down" before the commands does not tell the reader of one."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "Break down your data in one call.")
+    assert "breaking changes are said before the install instructions" in _problems(post, "linkedin", pack)
+
+
+def test_a_break_in_compatibility_is_said(pack: str):
+    """Here "a break" is a change that breaks, not the pause of "take a break"."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "This is a break in compatibility: change the import.")
+    assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["pip --isolated install", "pip -q install", "pip --cache-dir .cache install", "uv pip --no-cache install"],
+)
+def test_a_command_with_an_option_before_what_it_does_is_reported(pack: str, written: str):
+    """Inside a sentence too: the documented command elsewhere in the post does not stand for this one."""
+    pip = _first(pck.install_commands(pack), "pip")
+    line = f"Run {written} data-science-utils to get started."
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
+
+
+@pytest.mark.parametrize("gap", ["\xa0", "\t", "  "], ids=["no_break_space", "tab", "two_spaces"])
+def test_a_command_with_other_space_between_its_words_is_found_and_reported(pack: str, gap: str):
+    """A reader cannot type it as it stands, and inside a sentence it must not go unseen."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    line = f"Run {pip.replace(' ', gap)} to get started."
+    assert pck._post_commands(line, set(commands)) == [pip]
+    assert pck._not_documented([pip.replace(" ", gap)], set(commands))
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
+
+
+def test_a_break_said_after_oddly_spaced_commands_is_still_said_too_late(pack: str):
+    """The commands are found in the post by their words, so what comes after them does not count as before."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "")
+    for command in pck.install_commands(pack):
+        post = post.replace(command, command.replace(" ", "\xa0"))
+    *body, closing = post.splitlines()
+    post = "\n".join([*body, sentence, closing])
+    assert "breaking changes are said before the install instructions" in _problems(post, "linkedin", pack)
 
 
 def test_the_breaking_changes_check_follows_the_release_page(pack: str):
