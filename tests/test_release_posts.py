@@ -647,6 +647,9 @@ def test_emoji_count_and_the_marks_around_a_command_do_not(pack: str, line: str,
         ("Break down large datasets:", True),
         ("Record-breaking speed:", True),
         ("What breaks:", False),
+        ("A break in compatibility:", False),
+        ("Take a break from boilerplate:", True),
+        ("Give yourself a break:", True),
     ],
 )
 def test_only_a_list_of_what_breaks_is_left_out_of_the_highlights(pack: str, heading: str, over_the_limit: bool):
@@ -782,6 +785,12 @@ def test_the_length_is_counted_without_the_install_commands_and_the_links(
         ("- No breaking changes for your plots.", 6),
         ("- Plots no longer break on empty columns.", 6),
         ("- Break down large datasets.", 6),
+        ("- Breaking change - an old import path moved.", 5),
+        ("- \u26a0\ufe0f Breaking \u2014 an old import path moved.", 5),
+        ("- An old import path moved (breaking changes).", 5),
+        ("- Release notes now list breaking changes first.", 6),
+        ("- Breaking down large datasets is faster.", 6),
+        ("- Breaking change detection for your models.", 6),
     ],
 )
 def test_an_item_that_says_it_is_a_breaking_change_is_not_a_highlight(item: str, counted: int):
@@ -794,6 +803,25 @@ def test_an_ordinary_use_of_break_does_not_say_that_something_breaks(pack: str):
     sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
     post = _replace(good_post(pack, "linkedin"), sentence, "Break down your data in one call.")
     assert "breaking changes are said before the install instructions" in _problems(post, "linkedin", pack)
+
+
+def test_a_break_in_compatibility_is_said(pack: str):
+    """Here "a break" is a change that breaks, not the pause of "take a break"."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "This is a break in compatibility: change the import.")
+    assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["pip --isolated install", "pip -q install", "pip --cache-dir .cache install", "uv pip --no-cache install"],
+)
+def test_a_command_with_an_option_before_what_it_does_is_reported(pack: str, written: str):
+    """Inside a sentence too: the documented command elsewhere in the post does not stand for this one."""
+    pip = _first(pck.install_commands(pack), "pip")
+    line = f"Run {written} data-science-utils to get started."
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
 
 
 @pytest.mark.parametrize("gap", ["\xa0", "\t", "  "], ids=["no_break_space", "tab", "two_spaces"])

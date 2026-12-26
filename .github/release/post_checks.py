@@ -36,8 +36,11 @@ from post_prompts import (
 COMMAND = re.compile(r"^\s*(?:pip3?|uv|conda|mamba|bash|irm)\s")
 # The start of a command that installs or changes a package, anywhere in a line. It needs an argument: "pip install or
 # conda" and "just pip install it" are ways of speaking, not commands.
+SUBCOMMAND = r"(?:install|add|uninstall|remove|create|update|upgrade)"
+# An option of the installer before what it is told to do, with its value if it has one: "pip --isolated install".
+OPTION = rf"(?:\s+-[\w-]+(?:=\S+|\s+(?!{SUBCOMMAND}\b)[^-\s]\S*)?)"
 PACKAGE_COMMAND = re.compile(
-    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv\s+pip|uv)\s+(?:install|add|uninstall|remove|create|update|upgrade)"
+    rf"(?<![\w-])(?:(?:pip3?|conda|mamba|uv\s+pip|uv){OPTION}*\s+{SUBCOMMAND}"
     r"(?=\s+(?!(?:it|this|that|the|them|or|and)\b)[\w\"'\-])"
     r"|bash\s+<\(|irm\s+https?:)"
 )
@@ -65,12 +68,17 @@ BREAKING_HEADING = re.compile(
 )
 # "break" in these uses announces nothing: "Break down large datasets", "take a break", "record-breaking".
 ORDINARY_BREAK = re.compile(
-    r"\ba\s+break\b|\brecord-breaking\b|\bbreak(?:s|ing)?(?:[^\S\n]+|-)(?:down|free|out|through|into|even|records?)\b",
+    r"\b(?:take|takes|taking|give|gives|giving)(?:\s+\w+)?\s+a\s+break\b|\brecord-breaking\b"
+    r"|\bbreak(?:s|ing)?(?:[^\S\n]+|-)(?:down|free|out|through|into|even|records?)\b",
     re.IGNORECASE,
 )
-# A list item that says itself that it is a breaking change ("Breaking: ...", "... (breaking)"). A fix such as "plots no
-# longer break on empty columns" is not one.
-BREAKING_ITEM = re.compile(r"\bbreaking changes?\b|^(?:\s*\d{1,2}[.)])?\W*breaking[\s*_]*:|\(breaking\)", re.IGNORECASE)
+# A list item that says itself that it is a breaking change, with a label ("Breaking: ...", "Breaking changes - ...") or
+# a note ("... (breaking)"). The words in the middle of a feature or a fix are not such a label.
+BREAKING_ITEM = re.compile(
+    r"^(?:\s*\d{1,2}[.)])?\W*breaking(?:[\s_-]+changes?)?[\s*_]*(?::|[\u2013\u2014]|-(?=\s))"
+    r"|\(breaking(?:[\s_-]+changes?)?\)",
+    re.IGNORECASE,
+)
 # "No breaking changes" and "nothing breaks" announce no such list.
 NOTHING_BREAKS = re.compile(
     r"\b(?:no|zero|without(?: any)?)\s+(?:\w+\s+)?break(?:s|ing)\b|\bnothing\b[^.:]{0,30}\bbreak(?:s|ing)?\b"
