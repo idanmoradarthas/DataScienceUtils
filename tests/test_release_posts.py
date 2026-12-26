@@ -644,6 +644,9 @@ def test_emoji_count_and_the_marks_around_a_command_do_not(pack: str, line: str,
         ("Python 3.10 is no longer supported:", False),
         ("What no longer works:", False),
         ("You no longer need to:", True),
+        ("Break down large datasets:", True),
+        ("Record-breaking speed:", True),
+        ("What breaks:", False),
     ],
 )
 def test_only_a_list_of_what_breaks_is_left_out_of_the_highlights(pack: str, heading: str, over_the_limit: bool):
@@ -767,6 +770,53 @@ def test_the_length_is_counted_without_the_install_commands_and_the_links(
     post = good_post(pack, platform).replace(_filler(FILLER_WORDS[platform]), _filler(words))
     lengths = [check for check in _problems(post, platform, pack) if check.startswith("length")]
     assert (lengths == []) is ok
+
+
+@pytest.mark.parametrize(
+    ("item", "counted"),
+    [
+        ("- Breaking changes: pandas 3.0 is now required.", 5),
+        ("- **Breaking**: an old import path moved.", 5),
+        ("6. Breaking: an old import path moved.", 5),
+        ("- An old import path moved (breaking).", 5),
+        ("- No breaking changes for your plots.", 6),
+        ("- Plots no longer break on empty columns.", 6),
+        ("- Break down large datasets.", 6),
+    ],
+)
+def test_an_item_that_says_it_is_a_breaking_change_is_not_a_highlight(item: str, counted: int):
+    """A bug fix that mentions what used to break is still a highlight."""
+    assert pck._highlights(["What you can do now:"] + ["- one more"] * 5 + [item], set()) == counted
+
+
+def test_an_ordinary_use_of_break_does_not_say_that_something_breaks(pack: str):
+    """The release page lists breaking changes, and "break down" before the commands does not tell the reader of one."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "Break down your data in one call.")
+    assert "breaking changes are said before the install instructions" in _problems(post, "linkedin", pack)
+
+
+@pytest.mark.parametrize("gap", ["\xa0", "\t", "  "], ids=["no_break_space", "tab", "two_spaces"])
+def test_a_command_with_other_space_between_its_words_is_found_and_reported(pack: str, gap: str):
+    """A reader cannot type it as it stands, and inside a sentence it must not go unseen."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    line = f"Run {pip.replace(' ', gap)} to get started."
+    assert pck._post_commands(line, set(commands)) == [pip]
+    assert pck._not_documented([pip.replace(" ", gap)], set(commands))
+    post = _replace(good_post(pack, "linkedin"), pip + "\n", f"{pip}\n{line}\n")
+    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
+
+
+def test_a_break_said_after_oddly_spaced_commands_is_still_said_too_late(pack: str):
+    """The commands are found in the post by their words, so what comes after them does not count as before."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    post = _replace(good_post(pack, "linkedin"), sentence, "")
+    for command in pck.install_commands(pack):
+        post = post.replace(command, command.replace(" ", "\xa0"))
+    *body, closing = post.splitlines()
+    post = "\n".join([*body, sentence, closing])
+    assert "breaking changes are said before the install instructions" in _problems(post, "linkedin", pack)
 
 
 def test_the_breaking_changes_check_follows_the_release_page(pack: str):

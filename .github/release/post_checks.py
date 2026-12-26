@@ -37,9 +37,9 @@ COMMAND = re.compile(r"^\s*(?:pip3?|uv|conda|mamba|bash|irm)\s")
 # The start of a command that installs or changes a package, anywhere in a line. It needs an argument: "pip install or
 # conda" and "just pip install it" are ways of speaking, not commands.
 PACKAGE_COMMAND = re.compile(
-    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv pip|uv) (?:install|add|uninstall|remove|create|update|upgrade)"
+    r"(?<![\w-])(?:(?:pip3?|conda|mamba|uv\s+pip|uv)\s+(?:install|add|uninstall|remove|create|update|upgrade)"
     r"(?=\s+(?!(?:it|this|that|the|them|or|and)\b)[\w\"'\-])"
-    r"|bash <\(|irm https?:)"
+    r"|bash\s+<\(|irm\s+https?:)"
 )
 # What may stand before a command on its own line.
 LIST_MARKER = re.compile(r"^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+)?")
@@ -63,6 +63,14 @@ BREAKING_HEADING = re.compile(
     r"|before you upgrade|heads[- ]up",
     re.IGNORECASE,
 )
+# "break" in these uses announces nothing: "Break down large datasets", "take a break", "record-breaking".
+ORDINARY_BREAK = re.compile(
+    r"\ba\s+break\b|\brecord-breaking\b|\bbreak(?:s|ing)?(?:[^\S\n]+|-)(?:down|free|out|through|into|even|records?)\b",
+    re.IGNORECASE,
+)
+# A list item that says itself that it is a breaking change ("Breaking: ...", "... (breaking)"). A fix such as "plots no
+# longer break on empty columns" is not one.
+BREAKING_ITEM = re.compile(r"\bbreaking changes?\b|^(?:\s*\d{1,2}[.)])?\W*breaking[\s*_]*:|\(breaking\)", re.IGNORECASE)
 # "No breaking changes" and "nothing breaks" announce no such list.
 NOTHING_BREAKS = re.compile(
     r"\b(?:no|zero|without(?: any)?)\s+(?:\w+\s+)?break(?:s|ing)\b|\bnothing\b[^.:]{0,30}\bbreak(?:s|ing)?\b"
@@ -170,14 +178,20 @@ def _installs_package(command: str) -> bool:
     return _route(command) == "installer" or PACKAGE_DISTRIBUTION in command
 
 
-def _known_commands(line: str, commands: Collection[str]) -> list[tuple[int, int, str]]:
-    """Return where the ``commands`` of the context stand in ``line``, unchanged: (start, end, command), in order.
+def _spaced(command: str) -> str:
+    """Return the pattern of ``command``: its words, with any space between them."""
+    return r"\s+".join(re.escape(word) for word in command.split())
 
-    A command with something added to it (a flag, an extra, a longer name) is not the command of the context.
+
+def _known_commands(line: str, commands: Collection[str]) -> list[tuple[int, int, str]]:
+    """Return where the ``commands`` of the context stand in ``line``: (start, end, command), in order.
+
+    The words are the same, whatever space stands between them (the check of the whole line compares the space too). A
+    command with something added to it (a flag, an extra, a longer name) is not the command of the context.
     """
     found: list[tuple[int, int, str]] = []
     for command in sorted(commands, key=len, reverse=True):
-        for match in re.finditer(rf"(?<![\w-]){re.escape(command)}(?![\w\[\-=/]|\.\w|\s+-+\w)", line):
+        for match in re.finditer(rf"(?<![\w-]){_spaced(command)}(?![\w\[\-=/]|\.\w|\s+-+\w)", line):
             if all(match.end() <= start or match.start() >= end for start, end, _ in found):
                 found.append((match.start(), match.end(), command))
     return sorted(found)
@@ -223,19 +237,23 @@ def _not_documented(lines: list[str], context_commands: Collection[str]) -> list
     ]
 
 
+def _is_highlight(item: str, heading: str, context_commands: Collection[str]) -> bool:
+    """Return whether a list item tells what the release brings: it is no link, no command and no breaking change."""
+    if URL.search(item) or PACKAGE_COMMAND.search(item) or _known_commands(item, context_commands):
+        return False
+    if BREAKING_ITEM.search(item) and not NOTHING_BREAKS.search(item):
+        return False
+    heading = ORDINARY_BREAK.sub("", heading)
+    return not BREAKING_HEADING.search(heading) or bool(NOTHING_BREAKS.search(heading))
+
+
 def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
-    """Count the list items that are highlights: no link, no command, and not under a line that announces a break."""
+    """Count the list items that are highlights (see ``_is_highlight``), each under the line that heads its list."""
     count, heading, in_item = 0, "", False
     for line in lines:
         if LIST_ITEM.match(line):
             in_item = True
-            if not (
-                URL.search(line)
-                or PACKAGE_COMMAND.search(line)
-                or _known_commands(line, context_commands)
-                or (BREAKING_HEADING.search(heading) and not NOTHING_BREAKS.search(heading))
-            ):
-                count += 1
+            count += _is_highlight(line, heading, context_commands)
         elif not line.strip():
             in_item = False
         # An indented line right under an item is the rest of that item, unless it ends like a heading.
@@ -360,8 +378,9 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     )
     release_page = section(prompt, "release")
     if re.search(r"^(?:#{1,4}\s*|\*\*\s*)Breaking Changes\b", release_page, re.IGNORECASE | re.MULTILINE):
-        first_command = min((post.find(command) for command in post_commands if command in post), default=len(post))
-        before = post[:first_command].lower()
+        places = [re.search(_spaced(command), post) for command in post_commands]
+        first_command = min((place.start() for place in places if place), default=len(post))
+        before = ORDINARY_BREAK.sub("", post[:first_command]).lower()
         check(
             "breaking changes are said before the install instructions",
             bool(post_commands) and any(re.search(rf"\b{re.escape(word)}\b", before) for word in BREAKING_WORDS),
