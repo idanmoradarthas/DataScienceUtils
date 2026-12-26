@@ -477,7 +477,7 @@ def test_a_command_written_as_inline_code_still_counts_as_a_command(pack: str):
 
 
 def test_commands_after_labels_and_in_sentences_are_recognized_and_their_lines_reported(pack: str):
-    """The routes, their order and the length are read as before; the one warning names each line to look at."""
+    """The routes are read as before; each line is named, and an installer's address on it is a link not given."""
     commands = pck.install_commands(pack)
     bash, irm = _first(commands, "bash"), _first(commands, "irm")
     pip, conda = _first(commands, "pip"), _first(commands, "conda")
@@ -491,9 +491,17 @@ def test_commands_after_labels_and_in_sentences_are_recognized_and_their_lines_r
         f"You can also use conda: {conda}.",
     ]
     post = _replace(good_post(pack, "linkedin"), "\n".join([bash, irm, pip, conda]), "\n".join(written))
-    assert _problems(post, "linkedin", pack) == [EXACT_COMMANDS]
+    assert _problems(post, "linkedin", pack) == ["links: only the given URLs", EXACT_COMMANDS]
     checks = {check.text: check for check in pck.check_post(post, "linkedin", _prompt(pack, "linkedin"))}
     assert all(repr(line) in checks[EXACT_COMMANDS].detail for line in written)
+
+
+@pytest.mark.parametrize("word", ["bash", "irm"])
+def test_the_link_of_an_installer_is_left_out_only_on_a_line_that_is_the_command(pack: str, word: str):
+    """Inside a sentence the address is a link of the post like any other, and it is not one of the given ones."""
+    command = _first(pck.install_commands(pack), word)
+    post = _replace(good_post(pack, "linkedin"), command + "\n", f"Run {command} to install.\n")
+    assert _problems(post, "linkedin", pack) == ["links: only the given URLs", EXACT_COMMANDS]
 
 
 @pytest.mark.parametrize(
@@ -570,11 +578,43 @@ def test_a_link_is_read_as_written_also_where_it_runs_into_a_command(pack: str):
 
 
 def test_a_wrapped_item_of_a_breaking_list_leaves_the_rest_of_the_list_out_of_the_highlights(pack: str):
-    """The indented second line of an item is not a new heading."""
+    """The indented second line of an item is not a new heading, and a blank line between items ends nothing."""
     sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
-    items = ["- An old import path moved.", "  Change the import first."] + ["- An old import path moved."] * 5
+    items = ["- An old import path moved.", "  Change the import first.", ""] + ["- An old import path moved."] * 5
     post = _replace(good_post(pack, "linkedin"), sentence, "Breaking changes:\n" + "\n".join(items))
     assert _problems(post, "linkedin", pack) == []
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [["  What is new:"], ["  **What is new:**"], ["", "  What is new"]],
+    ids=["colon", "bold", "after_a_blank_line"],
+)
+def test_an_indented_heading_ends_a_list_of_breaking_changes(pack: str, heading: list[str]):
+    """The features under it are highlights and count against the limit."""
+    sentence = "One thing breaks: mean_abs moved, and the old path raises an ImportError until you change the import."
+    items = ["- An old import path moved.", "  Change the import first.", *heading] + ["- one more"] * 4
+    post = _replace(good_post(pack, "linkedin"), sentence, "Breaking changes:\n" + "\n".join(items))
+    assert "at most 5 highlights" in _problems(post, "linkedin", pack)
+
+
+@pytest.mark.parametrize(
+    ("line", "counted"),
+    [
+        ("\U0001f680\U0001f680\U0001f680", (7, 2)),
+        ("{pip}", (3, 1)),
+        ("- {pip}", (3, 1)),
+        ("2. {pip}", (3, 1)),
+        ("**{pip}**", (3, 1)),
+        ("Or {pip}", (7, 2)),
+        ("```", (7, 2)),
+    ],
+)
+def test_emoji_count_and_the_marks_around_a_command_do_not(pack: str, line: str, counted: tuple[int, int]):
+    """The line under "abc" adds what a reader sees of it besides a command, a list marker and punctuation."""
+    commands = pck.install_commands(pack)
+    pip = _first(commands, "pip")
+    assert pck.counted_length("abc\n" + line.format(pip=pip), set(commands)) == counted
 
 
 @pytest.mark.parametrize(

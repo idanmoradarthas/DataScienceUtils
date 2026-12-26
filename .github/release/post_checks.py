@@ -10,7 +10,7 @@ generated text.
 The task block asks for each command on its own line, so a line with a command has to be exactly a documented one, a
 list marker and code marks aside. A command after a label or inside a sentence is therefore reported, whether or not it
 was changed: a reader who copies that line gets more than the command. The documented commands are still found wherever
-they stand, for the checks of the install routes, the length, the highlights and the links.
+they stand, for the checks of the install routes, the length and the highlights.
 
 A failed check is a warning for the person who reads the log, never an automatic rewrite: whether a post is good is a
 matter for the maintainer (and, in the experiment with the models, for the judges), these checks only keep the facts
@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 import re
+import string
 
 from post_prompts import (
     FACEBOOK_MAX_WORDS,
@@ -180,7 +181,7 @@ def _without_commands(line: str, found: list[tuple[int, int, str]]) -> str:
     """Return ``line`` without the commands found in it and without the code marks that are then empty."""
     for start, end, _ in reversed(found):
         line = line[:start] + line[end:]
-    return re.sub(r"`\s*`", "", line)
+    return re.sub(r"`\s*`", "", line) if found else line
 
 
 def _own_line(line: str) -> str:
@@ -212,21 +213,22 @@ def _not_documented(lines: list[str], context_commands: Collection[str]) -> list
 
 def _highlights(lines: list[str], context_commands: Collection[str]) -> int:
     """Count the list items that are highlights: no link, no command, and not under a line that announces a break."""
-    count, heading, in_list = 0, "", False
+    count, heading, in_item = 0, "", False
     for line in lines:
-        if not LIST_ITEM.match(line):
-            if in_list and line[:1].isspace():
-                continue  # the rest of a list item: the heading of the list stays
-            heading, in_list = line, False
-            continue
-        in_list = True
-        if not (
-            URL.search(line)
-            or PACKAGE_COMMAND.search(line)
-            or _known_commands(line, context_commands)
-            or (BREAKING_HEADING.search(heading) and not NOTHING_BREAKS.search(heading))
-        ):
-            count += 1
+        if LIST_ITEM.match(line):
+            in_item = True
+            if not (
+                URL.search(line)
+                or PACKAGE_COMMAND.search(line)
+                or _known_commands(line, context_commands)
+                or (BREAKING_HEADING.search(heading) and not NOTHING_BREAKS.search(heading))
+            ):
+                count += 1
+        elif not line.strip():
+            in_item = False
+        # An indented line right under an item is the rest of that item, unless it ends like a heading.
+        elif not (in_item and line[0].isspace() and not line.rstrip(" \t*_").endswith(":")):
+            heading, in_item = line, False
     return count
 
 
@@ -236,25 +238,19 @@ def _urls(text: str) -> set[str]:
 
 
 def _post_links(lines: list[str], context_commands: Collection[str]) -> set[str]:
-    """Return the links of a post as they are written, without those that are part of a command of the context.
-
-    The links are read from the unchanged line: a link is left out only when the whole of it stands in the command.
-    """
-    links: set[str] = set()
-    for line in lines:
-        found = _known_commands(line, context_commands)
-        for match in URL.finditer(line):
-            if not any(start <= match.start() and match.end() <= end for start, end, _ in found):
-                links |= _urls(match.group())
-    return links
+    """Return the links of a post as they are written, those of a line that is a command of the context aside."""
+    return _urls("\n".join(line for line in lines if _own_line(line) not in context_commands))
 
 
 def counted_length(post: str, install_lines: Collection[str]) -> tuple[int, int]:
     """Return the characters and the words that count against the length: not the install commands, not the links."""
     kept = []
     for line in post.strip().splitlines():
-        left = _without_commands(line, _known_commands(line, install_lines))
-        if "http" not in line and re.search(r"\w", left):
+        found = _known_commands(line, install_lines)
+        left = _without_commands(line, found)
+        # What is left of a command line may be only its list marker and punctuation: that is not text of the post.
+        bare = found and not LIST_MARKER.sub("", left, count=1).strip(string.punctuation + " \t")
+        if "http" not in line and left.strip() and not bare:
             kept.append(left)
     counted = "\n".join(kept)
     return len(counted), len(counted.split())
@@ -362,7 +358,7 @@ def check_post(post: str, platform: str, prompt: str) -> list[PostCheck]:
     else:
         check("breaking changes are said before the install instructions", True, "the release page lists none")
     if platform == "linkedin":
-        highlights = _highlights(lines, install_lines)
+        highlights = _highlights(post.splitlines(), install_lines)  # with the blank lines: they end an item
         check(f"at most {MAX_HIGHLIGHTS} highlights", highlights <= MAX_HIGHLIGHTS, f"{highlights} highlights")
 
     marks = sorted({mark.strip() for mark in MARKDOWN.findall(post)})
