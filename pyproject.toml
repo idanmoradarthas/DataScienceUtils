@@ -54,17 +54,6 @@ module-name = "ds_utils"
 module-root = ""
 
 [project.optional-dependencies]
-test = [
-    "pyarrow==27.0.0",
-    "pytest==9.2.0",
-    "pytest-mock==3.17.0",
-    "pytest-cov==7.1.0",
-    "pytest-xdist==3.9.0",
-    "pytest-mpl==0.19.0",
-    "kaleido==1.5.2",
-    "ruff==0.17.8",
-    "gguf==0.19.0",
-]
 nlp = [
     "sentence-transformers>=3.0.0",
 ]
@@ -84,6 +73,16 @@ dev = [
     "kaleido==1.5.2",
     "ruff==0.17.8",
     "gguf==0.19.0",
+]
+
+[tool.coverage.run]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    'if __name__ == .__main__.:',
 ]
 
 [tool.ruff]

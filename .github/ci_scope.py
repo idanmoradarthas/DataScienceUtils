@@ -34,7 +34,7 @@ _SKILLS_EXACT = {
 _INSTALLER_EXACT = {"install.sh", "install.ps1"}
 _INSTALLER_TESTS = {"tests/test_installer.sh", "tests/test_evaluator.sh"}
 _DOCS_EXACT = {".readthedocs.yaml", "requirements-docs.txt"}
-_PACKAGING_EXACT = {"README.md", "LICENSE", "MANIFEST.in"}
+_PACKAGING_EXACT = {"README.md", "LICENSE"}
 
 
 def _matrix(test_mode: str) -> list[dict]:
@@ -90,8 +90,6 @@ def classify(changed_files: list[str]) -> dict:
             raise_mode("full")
             if path in _INSTALLER_TESTS:
                 skills = installer = True
-        elif path == ".coveragerc":
-            raise_mode("full")
         elif path.startswith("skills/") or path in _SKILLS_EXACT:
             raise_mode("single")
             skills = installer = tier1 = True
