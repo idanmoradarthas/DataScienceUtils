@@ -2,8 +2,9 @@
 
 The workflow cannot run in the tests (it needs a runner and a model), so these tests read its text. They protect what
 matters most: it is listed after the other release workflows, it can only be started by hand, it can only read, the
-token of the run reaches the one step that reads the release page and never the step that runs the model, user input
-never reaches a shell script as text, and every file and option it uses exists.
+token of the run reaches the step that reads the release page and never the step that runs the model in the plain arm
+(the agent of the pi arm gets it, to run ``gh release view``), user input never reaches a shell script as text, and
+every file and option it uses exists.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "release-posts.yml"
 sys.path.insert(0, str(REPO_ROOT / ".github" / "release"))
 import generate_posts as gp  # noqa: E402
+import pi_posts as pi  # noqa: E402
 import post_context as pc  # noqa: E402
 import post_prompts as pp  # noqa: E402
 
@@ -134,17 +136,20 @@ def test_it_starts_only_by_hand_and_can_only_read():
     assert re.search(r"^concurrency:\n  group: release-posts\n  cancel-in-progress: false$", TEXT, re.MULTILINE)
 
 
-def test_the_token_reaches_only_the_step_that_reads_the_release_page():
-    """``GH_TOKEN`` is in the environment of one step; the steps that run Ollama and the model never have it."""
-    assert TEXT.count("github.token") == 1
-    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 1
+def test_the_token_reaches_only_the_steps_that_read_the_release_page():
+    """``GH_TOKEN`` is in the environment of the context step and of the pi agent, and of no other step."""
+    assert TEXT.count("github.token") == 2
+    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 2
     context = _step("Build the context pack")
+    agent = _step("Let the pi agent write the posts")
+    assert "GH_TOKEN: ${{ github.token }}" in agent
+    assert "if: inputs.arm == 'pi'" in agent
     assert "GH_TOKEN: ${{ github.token }}" in context
     assert "post_context.py" in context
     for word in ("ollama", "generate_posts", "pull_llm", "install_ollama"):
         assert word not in context.lower(), word
     for name, text in _steps().items():
-        if name != context.split("\n", 1)[0].removeprefix("name: "):
+        if text not in (context, agent):
             assert "GH_TOKEN" not in text, name
     assert "GH_TOKEN" not in TEXT.split("    steps:\n", 1)[0]  # not in the environment of the job either
     checkout = _step("actions/checkout")
@@ -160,9 +165,12 @@ def test_the_steps_run_in_the_order_that_fails_early_and_keeps_the_model_last():
         "actions/setup-python@v7",
         "Build the context pack from the release page",
         "Describe the runner",
+        "actions/setup-node@v7",
+        "Install the pi agent (pinned in .github/tier2/pins.env)",
         "Install Ollama (pinned in .github/tier2/pins.env) and start the server",
         "Pull the model",
         "Write the posts",
+        "Let the pi agent write the posts",
         "Show what the Ollama server reported",
         "Upload the posts and the run files",
     ]
@@ -212,6 +220,9 @@ def test_every_option_the_workflow_passes_exists_in_the_scripts():
     assert posts >= {"--pack-file", "--platform", "--model", "--num-ctx", "--num-predict", "--timeout", "--out-dir"}
     assert context <= set(pc.build_parser()._option_string_actions)  # noqa: SLF001
     assert posts <= set(gp.build_parser()._option_string_actions)  # noqa: SLF001
+    agent = _flags_of("pi_posts.py")
+    assert agent >= posts | {"--root", "--repo"}
+    assert agent <= set(pi.build_parser()._option_string_actions)  # noqa: SLF001
 
 
 def test_the_files_the_workflow_runs_exist_and_ollama_comes_from_the_pinned_installer():
@@ -222,6 +233,7 @@ def test_the_files_the_workflow_runs_exist_and_ollama_comes_from_the_pinned_inst
     assert paths >= {
         ".github/release/post_context.py",
         ".github/release/generate_posts.py",
+        ".github/release/pi_posts.py",
         ".github/tier2/install_ollama.sh",
         ".github/tier2/pull_llm.sh",
     }
@@ -282,14 +294,20 @@ def test_the_posts_and_the_run_files_are_uploaded_even_when_a_check_or_the_model
     upload = _step("Upload the posts")
     assert "if: always()" in upload
     assert "path: post-out/" in upload
-    assert "name: release-posts-${{ github.run_id }}-${{ github.run_attempt }}" in upload
+    assert "name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}" in upload
     assert "retention-days: 30" in upload
 
 
 def test_the_actions_are_the_versions_of_the_other_release_workflows():
     """One version of each action across the release chain, so one update (Dependabot) moves all of them."""
     used = set(re.findall(r"uses: (\S+@\S+)", TEXT))
-    assert used == {"actions/checkout@v7", "actions/setup-python@v7", "actions/upload-artifact@v7"}
+    assert used == {
+        "actions/checkout@v7",
+        "actions/setup-node@v7",  # only the pi arm installs an npm package
+        "actions/setup-python@v7",
+        "actions/upload-artifact@v7",
+    }
+    used.discard("actions/setup-node@v7")
     notes = (WORKFLOWS / "release-notes.yml").read_text(encoding="utf-8")
     assert used <= set(re.findall(r"uses: (\S+@\S+)", notes))
 
@@ -311,3 +329,31 @@ def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
         assert (
             shown == b": :error::x\n: :add-mask::y\nlayers :: ok\nprogress\n: :group::g\n# #[error]z and # #[group]w\n"
         )
+
+
+def test_the_arm_is_plain_unless_the_pi_agent_is_asked_for():
+    """The default run is the one of before the pi arm; every step of one arm only runs for that arm."""
+    assert _options("arm") == ["plain", "pi"]
+    assert _default("arm") == "plain"
+    assert "if: inputs.arm == 'plain'" in _step("Write the posts")
+    for name in ("actions/setup-node", "Install the pi agent", "Let the pi agent write the posts"):
+        assert "if: inputs.arm == 'pi'" in _step(name), name
+    validate = _step("Validate the inputs")
+    assert '[[ "$ARM" != "pi" || "$NUM_CTX" -ge 16384 ]] || fail' in validate
+
+
+def test_the_pi_agent_is_installed_from_the_pinned_version_without_install_scripts():
+    """The version is set in ``pins.env`` only, and the package cannot run code while it is installed."""
+    pins = (REPO_ROOT / ".github" / "tier2" / "pins.env").read_text(encoding="utf-8")
+    assert re.search(r'^PI_VERSION="\d+\.\d+\.\d+"$', pins, re.MULTILINE)
+    install = _step("Install the pi agent")
+    assert "source .github/tier2/pins.env" in install
+    assert '--ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@$PI_VERSION"' in install
+
+
+def test_the_context_pack_of_the_pi_arm_is_written_outside_the_checkout():
+    """The agent must find the context itself; the pack is for the checks and is read from where it was written."""
+    context = _step("Build the context pack")
+    assert 'if [[ "$ARM" == "pi" ]]; then pack_dir="$RUNNER_TEMP/reference"; fi' in context
+    assert '--out-dir "$pack_dir"' in context
+    assert '--pack-file "$RUNNER_TEMP/reference/context_pack.md"' in _step("Let the pi agent write the posts")
