@@ -1,4 +1,4 @@
-"""Advisory check: are the skills tool pins the latest on PyPI?
+"""Advisory check whether the skills tool pins are the latest on PyPI.
 
 Reads every ``name[extras]==version`` line in ``requirements-skills.txt``,
 compares it with PyPI, and reports. Never fails: a stale pin or a network
@@ -20,6 +20,7 @@ MARKER = "<!-- skills-pin-freshness -->"
 
 
 def parse_pins(text: str) -> list[tuple[str, str]]:
+    """Return (name, pinned version) for every pin line in the text."""
     pins = []
     for line in text.splitlines():
         line = line.strip()
@@ -32,9 +33,8 @@ def parse_pins(text: str) -> list[tuple[str, str]]:
 
 
 def latest_version(name: str) -> str:
-    with urllib.request.urlopen(
-        f"https://pypi.org/pypi/{name}/json", timeout=30
-    ) as response:
+    """Return the latest version of a package on PyPI."""
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=30) as response:
         return json.load(response)["info"]["version"]
 
 
@@ -50,13 +50,12 @@ def check(pins: list[tuple[str, str]], fetch=latest_version) -> list[str]:
         if latest == pinned:
             lines.append(f"- `{name}` {pinned} is the latest on PyPI")
         else:
-            lines.append(
-                f"- `{name}` pinned at {pinned}, but {latest} is available on PyPI"
-            )
+            lines.append(f"- `{name}` pinned at {pinned}, but {latest} is available on PyPI")
     return lines
 
 
 def main() -> int:
+    """Check the pins, report, and always succeed."""
     pins = parse_pins(Path("requirements-skills.txt").read_text(encoding="utf-8"))
     lines = check(pins)
     stale = any("is available on PyPI" in line for line in lines)
@@ -67,8 +66,7 @@ def main() -> int:
             "",
             *lines,
             "",
-            "Advisory only: this does not block merging. "
-            "Bump the pin in `requirements-skills.txt` when convenient.",
+            "Advisory only: this does not block merging. Bump the pin in `requirements-skills.txt` when convenient.",
         ]
     )
     print(body)

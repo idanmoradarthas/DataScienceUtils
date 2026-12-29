@@ -12,6 +12,7 @@ _spec.loader.exec_module(check_skills_pins)
 
 
 def test_parse_pins_skips_comments_and_keeps_extras_out():
+    """Parsing skips comments and blanks and drops extras from names."""
     text = "# comment\n\nskillevaluator[tier2]==1.5.0\nskillspector==2.14.0\n"
     assert check_skills_pins.parse_pins(text) == [
         ("skillevaluator", "1.5.0"),
@@ -20,14 +21,15 @@ def test_parse_pins_skips_comments_and_keeps_extras_out():
 
 
 def test_check_reports_latest_and_stale():
-    lines = check_skills_pins.check(
-        [("a", "1.0"), ("b", "1.0")], fetch=lambda name: "1.0" if name == "a" else "2.0"
-    )
+    """A current pin and a stale pin are reported as such."""
+    lines = check_skills_pins.check([("a", "1.0"), ("b", "1.0")], fetch=lambda name: "1.0" if name == "a" else "2.0")
     assert "is the latest" in lines[0]
     assert "2.0 is available" in lines[1]
 
 
 def test_check_never_raises_on_network_error():
+    """A fetch failure becomes a note, not an exception."""
+
     def boom(name):
         raise OSError("offline")
 
