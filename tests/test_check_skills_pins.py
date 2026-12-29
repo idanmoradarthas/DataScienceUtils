@@ -1,0 +1,35 @@
+"""Tests for the advisory skills pin freshness check (no network)."""
+
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "check_skills_pins",
+    Path(__file__).parent.parent / ".github" / "check_skills_pins.py",
+)
+check_skills_pins = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_skills_pins)
+
+
+def test_parse_pins_skips_comments_and_keeps_extras_out():
+    text = "# comment\n\nskillevaluator[tier2]==1.5.0\nskillspector==2.14.0\n"
+    assert check_skills_pins.parse_pins(text) == [
+        ("skillevaluator", "1.5.0"),
+        ("skillspector", "2.14.0"),
+    ]
+
+
+def test_check_reports_latest_and_stale():
+    lines = check_skills_pins.check(
+        [("a", "1.0"), ("b", "1.0")], fetch=lambda name: "1.0" if name == "a" else "2.0"
+    )
+    assert "is the latest" in lines[0]
+    assert "2.0 is available" in lines[1]
+
+
+def test_check_never_raises_on_network_error():
+    def boom(name):
+        raise OSError("offline")
+
+    (line,) = check_skills_pins.check([("a", "1.0")], fetch=boom)
+    assert "could not check" in line

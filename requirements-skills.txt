@@ -1,8 +1,8 @@
 # Pinned dependencies for evaluating Agent Skills with NVIDIA SkillEvaluator
 # SkillEvaluator is pinned to a PyPI release. The [tier2] extra installs the openai client that the Tier 2 checks need.
-# SkillSpector is not published on PyPI, so it stays pinned to a git tag.
+# SkillSpector is pinned to a PyPI release too.
 # Install standalone with:
-#   uv tool install --python 3.13 "skillevaluator[tier2]==0.9.0"
-#   uv tool install git+https://github.com/NVIDIA/SkillSpector.git@v2.13.4
-skillevaluator[tier2]==0.9.0
-skillspector @ git+https://github.com/NVIDIA/SkillSpector.git@v2.13.4
+#   uv tool install --python 3.13 "skillevaluator[tier2]==1.5.0"
+#   uv tool install --python 3.13 "skillspector==2.14.0"
+skillevaluator[tier2]==1.5.0
+skillspector==2.14.0

@@ -1,0 +1,58 @@
+name: Skills pin freshness
+
+# Advisory only: warns (and comments on the PR) when a pin in
+# requirements-skills.txt is not the latest release on PyPI. Never fails.
+on:
+  pull_request:
+    paths:
+      - requirements-skills.txt
+      - .github/check_skills_pins.py
+      - .github/workflows/skills-pin-freshness.yml
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skills-pin-freshness-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  freshness:
+    name: Skills pin freshness (advisory)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Check pins against PyPI
+        id: check
+        run: python .github/check_skills_pins.py
+
+      # One sticky comment, created only when a pin is stale and updated in
+      # place afterwards. Fork PRs get a read-only token, so skip quietly.
+      - name: Comment on the pull request
+        if: >-
+          !cancelled() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STALE: ${{ steps.check.outputs.stale }}
+          COMMENT: ${{ steps.check.outputs.comment }}
+        run: |
+          existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            --paginate --jq '.[] | select(.body | contains("<!-- skills-pin-freshness -->")) | .id' | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" -f body="$COMMENT" >/dev/null
+          elif [ "$STALE" = "true" ]; then
+            gh api -X POST "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" -f body="$COMMENT" >/dev/null
+          fi
