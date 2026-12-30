@@ -61,6 +61,8 @@ def _normalized(version: str) -> tuple:
     suffix = re.sub(r"(?<![a-z])c(?=\d|$)", "rc", suffix)
     suffix = re.sub(r"(?<![a-z])r(?=\d|$)", "post", suffix)
     suffix = re.sub(r"(a|b|rc|post|dev)$", r"\g<1>0", suffix)
+    # PEP 440 numeric components ignore leading zeros, e.g. rc01 == rc1.
+    suffix = re.sub(r"\d+", lambda match: str(int(match.group())), suffix)
     return (int(epoch or 0), release, suffix)
 
 
