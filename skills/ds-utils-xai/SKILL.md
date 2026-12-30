@@ -41,7 +41,7 @@ ds_utils.xai provides tools to inspect and communicate tree-based model decision
 | Interpretation Goal | Function | Target Model | Output Type |
 |---|---|---|---|
 | Rank features by global impact | `plot_features_importance` | Any tree model with `.feature_importances_` | Matplotlib Axes |
-| Visualize decision tree structure | `plot_tree` (scikit-learn) | Single `DecisionTreeClassifier` or `DecisionTreeRegressor` | Matplotlib Axes |
+| Visualize decision tree structure | `plot_tree` (scikit-learn) | Single `DecisionTreeClassifier` or `DecisionTreeRegressor` | List of annotation artists (draws on the supplied Axes) |
 | Export tree rules as text | `export_text` (scikit-learn) | Single `DecisionTreeClassifier` or `DecisionTreeRegressor` | Text string |
 
 Exhaustive signatures, parameters, and return details are in [references/api_reference.md](references/api_reference.md).
@@ -75,7 +75,7 @@ The steps below assume:
 - Your fitted tree model: an ensemble (e.g. `rf = RandomForestClassifier().fit(X_train, y_train)`) and/or a single decision tree estimator `dt`.
 - Your training feature matrix `X_train`, held-out test splits `X_test`, `y_test`.
 - Feature column names list: `feature_names = list(X_train.columns)`.
-- Class label names from your model: `class_names = [str(c) for c in rf.classes_]`.
+- Class label names from the plotted tree itself: `class_names = [str(c) for c in dt.classes_]` (a surrogate tree may not contain every class of the ensemble it explains).
 
 ```python
 import pandas as pd
@@ -173,7 +173,6 @@ cancer = load_breast_cancer(as_frame=True)
 X = cancer.data
 X_tr, X_te, y_tr, y_te = train_test_split(X, cancer.target, test_size=0.3, random_state=42)
 feature_names = list(X.columns)
-class_names = [str(name) for name in cancer.target_names]
 
 # 2. Train forest and plot global feature importance
 rf = RandomForestClassifier(random_state=42)
@@ -184,6 +183,7 @@ plt.close()
 # 3. Train shallow surrogate tree to explain forest and check fidelity
 dt = DecisionTreeClassifier(max_depth=3, random_state=42)
 dt.fit(X_tr, rf.predict(X_tr))
+class_names = [str(cancer.target_names[c]) for c in dt.classes_]
 fidelity = (dt.predict(X_te) == rf.predict(X_te)).mean()
 
 # 4. Plot the tree with matplotlib only and export its rules as text
