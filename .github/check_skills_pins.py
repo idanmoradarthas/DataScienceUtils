@@ -38,32 +38,37 @@ def _normalized(version: str) -> tuple:
     epoch, _, rest = text.rpartition("!")
     if not rest:
         epoch, rest = "0", text
-    rest = rest.split("+", 1)[0]
+    rest, _, local = rest.partition("+")
     match = re.match(r"^(\d+(?:\.\d+)*)(.*)$", rest)
     if not match:
-        return (int(epoch or 0), (), rest)
+        return (int(epoch or 0), (), rest, local)
     release = tuple(int(part) for part in match.group(1).split("."))
     while release and release[-1] == 0:
         release = release[:-1]
-    suffix = match.group(2)
-    if re.fullmatch(r"-\d+", suffix):  # implicit post release, e.g. 1.0-1
-        suffix = "post" + suffix[1:]
-    suffix = re.sub(r"[-_.]", "", suffix)
-    # PEP 440 aliases: alpha/beta/preview/pre/c and rev/r mean a/b/rc/post.
-    for alias, canonical in (
-        ("alpha", "a"),
-        ("beta", "b"),
-        ("preview", "rc"),
-        ("pre", "rc"),
-        ("rev", "post"),
-    ):
-        suffix = re.sub(rf"(?<![a-z]){alias}(?=\d|$)", canonical, suffix)
-    suffix = re.sub(r"(?<![a-z])c(?=\d|$)", "rc", suffix)
-    suffix = re.sub(r"(?<![a-z])r(?=\d|$)", "post", suffix)
-    suffix = re.sub(r"(a|b|rc|post|dev)$", r"\g<1>0", suffix)
-    # PEP 440 numeric components ignore leading zeros, e.g. rc01 == rc1.
-    suffix = re.sub(r"\d+", lambda match: str(int(match.group())), suffix)
-    return (int(epoch or 0), release, suffix)
+    # Pre/post/dev segments in PEP 440 order; a missing number means 0,
+    # so 1.0rc.post1 == 1.0rc0.post1, and aliases (c, alpha, rev, ...)
+    # normalize to a/b/rc/post. A bare -N suffix is an implicit post.
+    suffix = re.fullmatch(
+        r"(?:[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?(\d*))?"
+        r"(?:-(\d+)|[-_.]?(post|rev|r)[-_.]?(\d*))?"
+        r"(?:[-_.]?dev[-_.]?(\d*))?",
+        match.group(2),
+    )
+    if suffix is None:
+        return (int(epoch or 0), release, match.group(2), local)
+    pre_label, pre_num, implicit_post, post_label, post_num, dev_num = suffix.groups()
+    pre = None
+    if pre_label:
+        canonical = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}
+        pre = (canonical.get(pre_label, pre_label), int(pre_num or 0))
+    post = None
+    if implicit_post is not None:
+        post = int(implicit_post)
+    elif post_label:
+        post = int(post_num or 0)
+    dev = int(dev_num or 0) if dev_num is not None else None
+    local_key = tuple(int(part) if part.isdigit() else part for part in re.split(r"[-_.]", local) if part)
+    return (int(epoch or 0), release, pre, post, dev, local_key)
 
 
 def latest_version(name: str) -> str:
