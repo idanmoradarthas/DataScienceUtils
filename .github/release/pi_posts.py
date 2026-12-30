@@ -13,14 +13,17 @@ The checks are the ones of the plain arm, against the same context pack, plus tw
 it wrote about. The pack is read and deleted before the agent starts, and written to ``--out-dir`` after it has ended.
 
 The agent runs commands that the model chooses, so it gets a small environment (the path, an empty home and the token of
-the run), and the workflow gives the job a token that can only read. The token is removed from every file and line this
-script writes. Nothing is posted, committed or published.
+the run), and the workflow gives the job a token that can only read. A session has a temporary folder that is removed
+when it ends, and nothing it started keeps running. The token is removed from every file and line this script writes,
+and ``--out-dir``, which must be new or empty, is written again after the sessions with those files only. Nothing is
+posted, committed or published.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import contextlib
 from dataclasses import dataclass, field
 import json
 import os
@@ -32,6 +35,7 @@ import sys
 import tempfile
 import time
 from typing import Any
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_posts as gp  # noqa: E402
@@ -42,6 +46,8 @@ from post_prompts import PLATFORM_NAMES, PLATFORMS, agent_message, user_message 
 AGENT_MODEL = "release-posts-pi"
 PI_PROVIDER = "ollama"
 PI_TOOLS = "read,bash,grep,find,ls"
+# Set in the environment of one session: every process that it starts inherits it, so they can all be found.
+SESSION_VARIABLE = "RELEASE_POSTS_SESSION"
 # Nothing of the checkout or of a home folder configures the agent: it gets its task, its tools and its own defaults.
 PI_ISOLATION = (
     "--offline",
@@ -85,18 +91,42 @@ class Session:
 AgentRunner = Callable[[list[str], dict[str, str], Path, float, Path, Path], "int | None"]
 
 
+def _end_session(process: subprocess.Popen, marker: bytes) -> None:
+    """End the agent and every process it started.
+
+    pi starts each shell command in a process group of its own, so ending the group of pi does not end them. They all
+    carry ``marker`` in their environment, which Linux, where the workflow runs, shows in ``/proc``.
+    """
+    if hasattr(os, "killpg"):
+        with contextlib.suppress(OSError):  # nothing of the group is left
+            os.killpg(process.pid, signal.SIGKILL)
+    else:  # Windows has no process groups of this kind
+        process.kill()
+    process.wait()
+    for _ in range(3):  # a process can start another one while the list is read
+        found = False
+        for environ in Path("/proc").glob("[0-9]*/environ"):
+            with contextlib.suppress(OSError):  # gone meanwhile, or not ours to read
+                if marker in environ.read_bytes().split(b"\0"):
+                    os.kill(int(environ.parent.name), signal.SIGKILL)
+                    found = True
+        if not found:
+            break
+
+
 def run_agent(
     command: list[str], env: dict[str, str], cwd: Path, timeout: float, stdout_path: Path, stderr_path: Path
 ) -> int | None:
     """Run the agent with its output in two files; return its exit code, or ``None`` when the time limit ended it.
 
-    The input is closed (pi reads a piped input before it starts and would wait for its end), and on a timeout the whole
-    process group is ended, so that a command that the agent started does not live on.
+    The input is closed (pi reads a piped input before it starts and would wait for its end). However the session ends,
+    by itself, at the time limit or because this run is interrupted, nothing that it started keeps running.
     """
+    session = uuid.uuid4().hex
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
         process = subprocess.Popen(  # noqa: S603 - a list of arguments, no shell
             command,
-            env=env,
+            env={**env, SESSION_VARIABLE: session},
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=stdout,
@@ -106,12 +136,9 @@ def run_agent(
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if hasattr(os, "killpg"):
-                os.killpg(process.pid, signal.SIGKILL)
-            else:  # Windows has no process groups of this kind
-                process.kill()
-            process.wait()
             return None
+        finally:
+            _end_session(process, f"{SESSION_VARIABLE}={session}".encode())
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -225,37 +252,55 @@ def _events_without_deltas(text: str) -> str:
     return "\n".join(line for line in text.split("\n") if not line.startswith('{"type":"message_update"'))
 
 
+def _read_redacted(path: Path) -> str:
+    """Return the text of an output file of the agent without the token, or an empty string when there is none."""
+    return redact(path.read_text(encoding="utf-8", errors="replace")) if path.exists() else ""
+
+
 def write_post(
     args: argparse.Namespace,
     message: str,
     platform: str,
     *,
-    folder: Path,
-    env: dict[str, str],
+    models: dict[str, Any],
     pi: str,
     timeout: float,
     runner: AgentRunner,
+    kept: dict[str, str],
 ) -> tuple[Session, dict[str, Any]]:
-    """Run one session of the agent for ``platform``; save its events in ``folder``, return what it did."""
+    """Run one session of the agent for ``platform`` and return what it did with its numbers.
+
+    The session has a temporary folder of its own (home, configuration and output) that is removed when it ends, so the
+    next one finds nothing of it. Its prompt, events and errors are put in ``kept`` (file name to text) without the
+    token, also when the run is interrupted.
+    """
     name = PLATFORM_NAMES[platform]
     report: dict[str, Any] = {"platform": platform}
+    kept[f"prompt_{platform}.md"] = message
     if timeout <= 0:
         report["error"] = "the time limit was reached before the session"
         return Session(), report
     command = [pi, "-p", "--mode", "json", *PI_ISOLATION, "--thinking", "off", "--tools", PI_TOOLS]
     command += ["--provider", PI_PROVIDER, "--model", AGENT_MODEL, "--", message]
-    events_path, errors_path = folder / f"pi_{platform}.jsonl", folder / f"pi_{platform}.log"
     gp.log(f"[pi] writing the {name} post (at most {timeout / 60:.0f} minutes)")
     started = time.monotonic()
-    try:
-        code = runner(command, env, args.root, timeout, events_path, errors_path)
-    except OSError as error:
-        report["error"] = f"pi could not be started: {error}"
-        return Session(), report
-    events = redact(events_path.read_text(encoding="utf-8", errors="replace")) if events_path.exists() else ""
-    errors = redact(errors_path.read_text(encoding="utf-8", errors="replace")) if errors_path.exists() else ""
-    events_path.write_text(_events_without_deltas(events), encoding="utf-8")
-    errors_path.write_text(errors, encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="pi-agent-") as temporary:
+        home, config = Path(temporary) / "home", Path(temporary) / "config"
+        home.mkdir()
+        config.mkdir()
+        (config / "settings.json").write_text(json.dumps(PI_SETTINGS), encoding="utf-8")
+        (config / "models.json").write_text(json.dumps(models), encoding="utf-8")
+        env = agent_environment(home, config, args.repo)
+        events_path, errors_path = Path(temporary) / "events.jsonl", Path(temporary) / "errors.log"
+        try:
+            code = runner(command, env, args.root, timeout, events_path, errors_path)
+        except OSError as error:
+            report["error"] = f"pi could not be started: {error}"
+            return Session(), report
+        finally:
+            events, errors = _read_redacted(events_path), _read_redacted(errors_path)
+            kept[f"pi_{platform}.jsonl"] = _events_without_deltas(events)
+            kept[f"pi_{platform}.log"] = errors
     session = read_events(events)
     session.post = gp.clean_post(session.post)
     if code is None:
@@ -275,6 +320,21 @@ def write_post(
         seconds=round(time.monotonic() - started, 1),
     )
     return session, report
+
+
+def _write_files(folder: Path, files: dict[str, str]) -> None:
+    """Remove ``folder`` and write it again with these files only.
+
+    The workflow uploads all of it, and it is inside the checkout, where the agent can write with ``bash``. It was empty
+    before the sessions, so whatever is in it now came from them.
+    """
+    if folder.is_symlink() or folder.is_file():
+        folder.unlink()
+    elif folder.is_dir():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    for name, content in files.items():
+        (folder / name).write_text(content, encoding="utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -307,19 +367,18 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
     """Run the agent for each platform and return a process exit code (0 ok, 1 a post failed, 2 setup error)."""
     args = build_parser().parse_args(argv)
     platforms = PLATFORMS if args.platform == "both" else (args.platform,)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    for platform in platforms:
-        (args.out_dir / f"{platform}.md").unlink(missing_ok=True)
-    (args.out_dir / "run_report.json").unlink(missing_ok=True)
     try:
         pack_text = args.pack_file.read_text(encoding="utf-8")
-        args.pack_file.unlink()
     except (OSError, UnicodeDecodeError) as error:
         gp.log(f"error: cannot read the context pack: {error}")
         return 2
     if "<release " not in pack_text or "<links_to_use>" not in pack_text:
         gp.log("error: the file is not a context pack (no <release> and <links_to_use>); build it with post_context.py")
         return 2
+    if args.out_dir.is_file() or (args.out_dir.is_dir() and any(args.out_dir.iterdir())):
+        gp.log(f"error: --out-dir {args.out_dir} must be new or empty")
+        return 2
+    args.out_dir.mkdir(parents=True, exist_ok=True)
     pi = shutil.which(args.pi)
     if not pi:
         gp.log(f"error: {args.pi!r} is not installed")
@@ -349,33 +408,23 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
     sessions: dict[str, Session] = {}
     reports: dict[str, dict[str, Any]] = {}
     checks: dict[str, list[PostCheck]] = {}
+    models = pi_config(
+        AGENT_MODEL, client.base_url, num_ctx=args.num_ctx, num_predict=args.num_predict, think=args.think
+    )
     started = time.monotonic()
     deadline = started + args.timeout
-    with tempfile.TemporaryDirectory(prefix="pi-agent-") as temporary:
-        home, config, files = (Path(temporary) / name for name in ("home", "config", "sessions"))
-        for folder in (home, config, files):
-            folder.mkdir()
-        (config / "settings.json").write_text(json.dumps(PI_SETTINGS), encoding="utf-8")
-        models = pi_config(
-            AGENT_MODEL, client.base_url, num_ctx=args.num_ctx, num_predict=args.num_predict, think=args.think
-        )
-        (config / "models.json").write_text(json.dumps(models), encoding="utf-8")
-        env = agent_environment(home, config, args.repo)
-        # The agent can read the checkout, so nothing of a session is written there before the last one has ended: the
-        # second platform must not see what was written for the first.
-        try:
-            for index, platform in enumerate(platforms):
-                (files / f"prompt_{platform}.md").write_text(messages[platform], encoding="utf-8")
-                # Each session gets an equal share of the time left, so the first cannot use up the second's.
-                share = (deadline - time.monotonic()) / (len(platforms) - index)
-                session, report = write_post(
-                    args, messages[platform], platform, folder=files, env=env, pi=pi, timeout=share, runner=runner
-                )
-                sessions[platform], reports[platform] = session, report
-        finally:  # also when the run is cancelled: the events of the finished sessions are kept
-            shutil.copytree(files, args.out_dir, dirs_exist_ok=True)
+    args.pack_file.unlink()  # the agent must not find it; --out-dir gets a copy after the sessions
+    kept = {"context_pack.md": pack_text}
+    try:
+        for index, platform in enumerate(platforms):
+            # Each session gets an equal share of the time that is left, so the first cannot use up the second's.
+            share = (deadline - time.monotonic()) / (len(platforms) - index)
+            sessions[platform], reports[platform] = write_post(
+                args, messages[platform], platform, models=models, pi=pi, timeout=share, runner=runner, kept=kept
+            )
+    finally:  # also when the run is interrupted
+        _write_files(args.out_dir, kept)
 
-    (args.out_dir / "context_pack.md").write_text(pack_text, encoding="utf-8")
     for platform in platforms:
         session, report = sessions[platform], reports[platform]
         name = PLATFORM_NAMES[platform]

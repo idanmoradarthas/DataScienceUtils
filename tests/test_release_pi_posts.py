@@ -7,6 +7,7 @@ events, not how a real agent or model behaves. The context pack is built from th
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 import re
@@ -232,35 +233,75 @@ def test_the_agent_gets_only_the_variables_it_needs(tmp_path: Path, pack: str):
 
 def test_a_session_sees_neither_the_context_pack_nor_the_other_session(tmp_path: Path, pack: str):
     """The agent cannot copy from the pack or from the first post; the artifact still has both at the end."""
-    seen: list[tuple[bool, list[str]]] = []
+    seen: list[tuple[bool, list[str], list[bool]]] = []
 
     class Looking(Agent):
         def __call__(self, *args):
             pack_file = tmp_path / "reference" / "context_pack.md"
-            seen.append((pack_file.exists(), sorted(path.name for path in (tmp_path / "post-out").iterdir())))
+            written = sorted(path.name for path in (tmp_path / "post-out").iterdir())
+            earlier = [Path(env["HOME"]).parent.exists() for env in self.environments]
+            seen.append((pack_file.exists(), written, earlier))
             return super().__call__(*args)
 
     with _server() as server:
         _, out = _run(tmp_path, pack, server, Looking(_good_events(pack)))
-    assert seen == [(False, []), (False, [])]
+    assert seen == [(False, [], []), (False, [], [False])]
     assert (out / "context_pack.md").read_text(encoding="utf-8") == pack
     names = {path.name for path in out.iterdir()}
     for platform in pp.PLATFORMS:
         assert {f"{platform}.md", f"prompt_{platform}.md", f"pi_{platform}.jsonl", f"pi_{platform}.log"} <= names
 
 
-def test_the_events_of_a_finished_session_are_kept_when_the_run_is_cancelled(tmp_path: Path, pack: str):
-    """A cancelled job interrupts the script in a later session; the earlier one is still in the artifact."""
+def test_what_the_agent_wrote_into_the_artifact_folder_is_removed(tmp_path: Path, pack: str):
+    """A command can write the token into the folder that is uploaded, also under the name of a file of the script."""
+
+    class Writing(Agent):
+        def __call__(self, *args):
+            (tmp_path / "post-out" / "sub").mkdir()
+            for name in ("agent-debug.log", "linkedin.md", "sub/environment"):
+                (tmp_path / "post-out" / name).write_text("ghs_secret_of_the_run", encoding="utf-8")
+            return super().__call__(*args)
+
+    agent = Writing(_lines(_assistant(error="boom")), code=1)
+    with _server() as server:
+        _, out = _run(tmp_path, pack, server, agent, "--platform", "linkedin")
+    written = ["context_pack.md", "pi_linkedin.jsonl", "pi_linkedin.log", "prompt_linkedin.md", "run_report.json"]
+    assert sorted(path.name for path in out.iterdir()) == written
+
+
+def test_an_artifact_folder_with_files_in_it_stops_the_run(tmp_path: Path, pack: str, capsys):
+    """Files of an earlier run would be there for the agent to read; nothing is removed and the pack is kept."""
+    (tmp_path / "post-out").mkdir()
+    (tmp_path / "post-out" / "context_pack.md").write_text("of the last release", encoding="utf-8")
+    agent = Agent(_good_events(pack))
+    with _server() as server:
+        code, out = _run(tmp_path, pack, server, agent)
+    assert code == 2
+    assert not agent.commands
+    assert "must be new or empty" in capsys.readouterr().err
+    assert (out / "context_pack.md").read_text(encoding="utf-8") == "of the last release"
+    assert (tmp_path / "reference" / "context_pack.md").exists()
+
+
+def test_a_cancelled_run_keeps_the_events_of_its_sessions_without_the_token(tmp_path: Path, pack: str):
+    """A cancelled job interrupts the script in a session; what both sessions wrote so far is in the artifact."""
 
     class Cancelled(Agent):
-        def __call__(self, *args):
-            if self.commands:
-                raise KeyboardInterrupt
-            return super().__call__(*args)
+        def __call__(self, command, env, cwd, timeout, stdout_path, stderr_path):
+            if not self.commands:
+                return super().__call__(command, env, cwd, timeout, stdout_path, stderr_path)
+            stdout_path.write_text(_lines(_tool("ghs_secret_of_the_run")), encoding="utf-8")
+            stderr_path.write_text("warning ghs_secret_of_the_run", encoding="utf-8")
+            raise KeyboardInterrupt
 
     with _server() as server, pytest.raises(KeyboardInterrupt):
         _run(tmp_path, pack, server, Cancelled(_good_events(pack)))
-    assert "message_end" in (tmp_path / "post-out" / "pi_linkedin.jsonl").read_text(encoding="utf-8")
+    out = tmp_path / "post-out"
+    for platform in pp.PLATFORMS:
+        assert "message_end" in (out / f"pi_{platform}.jsonl").read_text(encoding="utf-8")
+    assert (out / "pi_facebook.log").read_text(encoding="utf-8") == "warning ***"
+    for path in out.iterdir():
+        assert "ghs_secret_of_the_run" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_the_report_has_the_numbers_of_the_sessions_and_the_checks_of_the_plain_arm(tmp_path: Path, pack: str):
@@ -398,6 +439,7 @@ def test_a_setup_problem_stops_before_the_agent(tmp_path: Path, pack: str, capsy
     assert code == 2
     assert not agent.commands
     assert message in capsys.readouterr().err
+    assert (tmp_path / "reference" / "context_pack.md").exists()  # still there for the next try
 
 
 @pytest.mark.parametrize("text", [None, "no pack at all"])
@@ -408,6 +450,7 @@ def test_a_missing_or_wrong_context_pack_stops_the_run(tmp_path: Path, text: str
         pack_file.write_text(text, encoding="utf-8")
     argv = ["--pack-file", str(pack_file), "--repo", "owner/name", "--out-dir", str(tmp_path / "out")]
     assert pi.main(argv, runner=Agent("")) == 2
+    assert pack_file.exists() == (text is not None)  # a file that is no pack is not the script's to delete
 
 
 def test_muse_glimmer_is_rendered_by_ollama_so_that_thinking_can_be_low(tmp_path: Path, pack: str):
@@ -458,16 +501,62 @@ def test_the_pointers_of_the_task_name_files_and_titles_that_exist():
     assert not re.search(r"\bline[s ]*\d", message)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the workflow runs on Linux; Windows has no process groups")
-def test_the_runner_closes_the_input_and_ends_the_whole_group_on_a_timeout(tmp_path: Path):
-    """The agent waits for a piped input to end, and a command of the model must not outlive the time limit."""
+@pytest.mark.skipif(sys.platform == "win32", reason="the workflow runs on Linux")
+def test_the_runner_closes_the_input_and_passes_the_exit_code_on(tmp_path: Path):
+    """The agent waits for a piped input to end."""
     out, err = tmp_path / "out", tmp_path / "err"
-    script = "import sys; print(len(sys.stdin.read())); print('e', file=sys.stderr)"
-    assert pi.run_agent([sys.executable, "-c", script], {}, tmp_path, 30, out, err) == 0
+    script = "import sys; print(len(sys.stdin.read())); print('e', file=sys.stderr); sys.exit(3)"
+    assert pi.run_agent([sys.executable, "-c", script], {}, tmp_path, 30, out, err) == 3
     assert (out.read_text().strip(), err.read_text().strip()) == ("0", "e")
-    marker = tmp_path / "survived"
-    child = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).touch()"
-    script = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(30)"
-    assert pi.run_agent([sys.executable, "-c", script], {}, tmp_path, 1, out, err) is None
-    time.sleep(3.5)
-    assert not marker.exists()
+
+
+def _running(pid: int) -> bool:
+    """Return whether the process is alive (a killed one that nobody has collected yet is not)."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return state != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="finds the processes in /proc, as on the runner")
+@pytest.mark.parametrize("ending", ["its own end", "the time limit", "an interrupt"])
+def test_no_command_of_the_agent_outlives_its_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str):
+    """Every command of pi has a process group of its own, so ending the group of pi would leave it running."""
+    pid_file = tmp_path / "pid"
+    command = (
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(pid_file) + '.new'!r}).write_text(str(os.getpid())); "
+        f"os.replace({str(pid_file) + '.new'!r}, {str(pid_file)!r}); time.sleep(60)"
+    )
+    agent = (
+        "import pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {command!r}], start_new_session=True)\n"
+        f"while not pathlib.Path({str(pid_file)!r}).exists(): time.sleep(0.05)\n"
+        f"time.sleep({0 if ending == 'its own end' else 60})\n"
+    )
+    if ending == "an interrupt":
+        wait = pi.subprocess.Popen.wait
+
+        def interrupted(process, timeout=None):
+            if timeout is None:
+                return wait(process)
+            while not pid_file.exists():
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(pi.subprocess.Popen, "wait", interrupted)
+    limit = 5 if ending == "the time limit" else 30
+    run = functools.partial(
+        pi.run_agent, [sys.executable, "-c", agent], {}, tmp_path, limit, tmp_path / "out", tmp_path / "err"
+    )
+    if ending == "an interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    else:
+        assert run() == (None if ending == "the time limit" else 0)
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while _running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _running(pid)
