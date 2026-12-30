@@ -41,6 +41,7 @@ jobs:
       # One sticky comment, created only when a pin is stale and updated in
       # place afterwards. Fork PRs get a read-only token, so skip quietly.
       - name: Comment on the pull request
+        continue-on-error: true
         if: >-
           !cancelled() && github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
@@ -50,7 +51,7 @@ jobs:
           COMMENT: ${{ steps.check.outputs.comment }}
         run: |
           existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-            --paginate --jq '.[] | select(.body | contains("<!-- skills-pin-freshness -->")) | .id' | head -n 1)
+            --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- skills-pin-freshness -->"))) | .id' | head -n 1)
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" -f body="$COMMENT" >/dev/null
           elif [ "$STALE" = "true" ]; then
