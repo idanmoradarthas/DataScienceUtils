@@ -9,11 +9,17 @@ every file and option it uses exists.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import textwrap
+import uuid
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -137,11 +143,14 @@ def test_it_starts_only_by_hand_and_can_only_read():
 
 
 def test_the_token_reaches_only_the_steps_that_read_the_release_page():
-    """``GH_TOKEN`` is in the environment of the context step and of the pi agent, and of no other step."""
-    assert TEXT.count("github.token") == 2
-    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 2
+    """``GH_TOKEN`` is in the environment of the context step and of the pi agent, and of the check of its folder."""
+    assert TEXT.count("github.token") == 3
+    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 3
     context = _step("Build the context pack")
     agent = _step("Let the pi agent write the posts")
+    check = _step("Check what the pi arm")
+    assert "GH_TOKEN: ${{ github.token }}" in check
+    assert "python" not in check.split("run: |", 1)[1]  # the agent can write to the checkout: no script of it is run
     assert "GH_TOKEN: ${{ github.token }}" in agent
     assert "if: inputs.arm == 'pi'" in agent
     assert "GH_TOKEN: ${{ github.token }}" in context
@@ -149,7 +158,7 @@ def test_the_token_reaches_only_the_steps_that_read_the_release_page():
     for word in ("ollama", "generate_posts", "pull_llm", "install_ollama"):
         assert word not in context.lower(), word
     for name, text in _steps().items():
-        if text not in (context, agent):
+        if text not in (context, agent, check):
             assert "GH_TOKEN" not in text, name
     assert "GH_TOKEN" not in TEXT.split("    steps:\n", 1)[0]  # not in the environment of the job either
     checkout = _step("actions/checkout")
@@ -172,6 +181,7 @@ def test_the_steps_run_in_the_order_that_fails_early_and_keeps_the_model_last():
         "Write the posts",
         "Let the pi agent write the posts",
         "Show what the Ollama server reported",
+        "Check what the pi arm is about to upload",
         "Upload the posts and the run files",
     ]
     assert names == order
@@ -290,12 +300,81 @@ def test_the_model_step_has_the_settings_of_the_ollama_server_and_no_credentials
 
 
 def test_the_posts_and_the_run_files_are_uploaded_even_when_a_check_or_the_model_fails():
-    """The artifact is the way to read the posts after the run; it is uploaded with ``always()``."""
+    """The artifact is the way to read the posts after the run; it is uploaded with ``always()``.
+
+    In the pi arm the upload also needs the check of the folder to have succeeded.
+    """
     upload = _step("Upload the posts")
-    assert "if: always()" in upload
+    assert "if: always() && (inputs.arm != 'pi' || steps.checked.outcome == 'success')\n" in upload
+    check = _step("Check what the pi arm")
+    assert "id: checked" in check
+    assert "if: always() && inputs.arm == 'pi'" in check
     assert "path: post-out/" in upload
     assert "name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}" in upload
     assert "retention-days: 30" in upload
+
+
+def _script(step: str) -> str:
+    """Return the script of the ``run: |`` block of a step."""
+    return textwrap.dedent(_step(step).split("run: |\n", 1)[1])
+
+
+def _check_folder(work: Path, marker: str, token: str) -> subprocess.CompletedProcess:
+    """Run the step that checks the folder of the pi arm in ``work``, the way the runner runs a ``run:`` step.
+
+    The variable that marks the processes of an agent is renamed, so that the step cannot stop the agent of a test
+    that runs at the same time.
+    """
+    script = _script("Check what the pi arm")
+    assert f"^{pi.SESSION_VARIABLE}=" in script
+    script = script.replace(f"^{pi.SESSION_VARIABLE}=", f"^{marker}=")
+    env = {"PATH": os.environ["PATH"], "GH_TOKEN": token}
+    return subprocess.run(["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_the_check_before_the_upload_removes_the_token_links_and_what_an_agent_left_running(tmp_path: Path):
+    """It does not depend on the script, which cleans nothing up when it is killed outright."""
+    token, marker = "ghs_secret_of_the_run", f"CHECK_{uuid.uuid4().hex}"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text(token, encoding="utf-8")
+    folder = tmp_path / "post-out"
+    (folder / "deep" / token).mkdir(parents=True)
+    (folder / "deep" / token / "inside").write_text("x", encoding="utf-8")
+    (folder / f"name-{token}").write_text("x", encoding="utf-8")
+    (folder / "deep" / "leak.txt").write_text(f"a {token} b", encoding="utf-8")
+    (folder / "-rf leak").write_bytes(b"\0\xff" + token.encode())
+    (folder / ".hidden").write_text(token, encoding="utf-8")
+    (folder / "linkedin.md").write_text("The post.\n", encoding="utf-8")
+    (folder / "file-link").symlink_to(outside / "keep.txt")
+    (folder / "folder-link").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(folder / "pipe")
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={marker: "1"})
+    try:
+        done = _check_folder(tmp_path, marker, token)
+        assert done.returncode == 0, done.stderr
+        assert left.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        left.kill()
+        left.wait()
+    assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == ["deep", "linkedin.md"]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == token  # a link is removed, never followed
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_the_check_before_the_upload_removes_a_folder_that_became_a_link_and_fails_without_a_token(tmp_path: Path):
+    """A link in the place of ``post-out`` would upload its target; without the token nothing can be checked."""
+    marker = f"CHECK_{uuid.uuid4().hex}"
+    assert _check_folder(tmp_path, marker, "t0ken").returncode == 0  # nothing was written yet
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("t0ken", encoding="utf-8")
+    (tmp_path / "post-out").symlink_to(outside, target_is_directory=True)
+    assert _check_folder(tmp_path, marker, "t0ken").returncode == 0
+    assert not (tmp_path / "post-out").is_symlink()
+    assert (outside / "keep.txt").is_file()
+    assert _check_folder(tmp_path, marker, "").returncode != 0
 
 
 def test_the_actions_are_the_versions_of_the_other_release_workflows():

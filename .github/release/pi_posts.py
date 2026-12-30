@@ -15,8 +15,9 @@ it wrote about. The pack is read and deleted before the agent starts, and writte
 The agent runs commands that the model chooses, so it gets a small environment (the path, an empty home and the token of
 the run), and the workflow gives the job a token that can only read. A session has a temporary folder that is removed
 when it ends, and nothing it started keeps running. The token is removed from every file and line this script writes,
-and ``--out-dir``, which must be new or empty, is written again after the sessions with those files only. Nothing is
-posted, committed or published.
+and ``--out-dir``, which must be new or empty, is written again after the sessions with those files only. SIGINT and
+SIGTERM, which a cancelled run sends, end the script the same way; a process that is killed outright cleans up nothing,
+so the workflow checks the folder once more before it uploads it. Nothing is posted, committed or published.
 """
 
 from __future__ import annotations
@@ -257,6 +258,17 @@ def _read_redacted(path: Path) -> str:
     return redact(path.read_text(encoding="utf-8", errors="replace")) if path.exists() else ""
 
 
+def _redact_escaped(events: str) -> str:
+    """Return the event stream with the token also removed where a JSON line writes its characters as escapes."""
+    lines = events.split("\n")
+    for index, line in enumerate(lines):
+        with contextlib.suppress(json.JSONDecodeError):
+            decoded = json.dumps(json.loads(line))
+            if redact(decoded) != decoded:
+                lines[index] = redact(decoded)
+    return "\n".join(lines)
+
+
 def write_post(
     args: argparse.Namespace,
     message: str,
@@ -298,11 +310,12 @@ def write_post(
             report["error"] = f"pi could not be started: {error}"
             return Session(), report
         finally:
-            events, errors = _read_redacted(events_path), _read_redacted(errors_path)
-            kept[f"pi_{platform}.jsonl"] = _events_without_deltas(events)
+            events = _redact_escaped(_events_without_deltas(_read_redacted(events_path)))
+            errors = _read_redacted(errors_path)
+            kept[f"pi_{platform}.jsonl"] = events
             kept[f"pi_{platform}.log"] = errors
     session = read_events(events)
-    session.post = gp.clean_post(session.post)
+    session.post = redact(gp.clean_post(session.post))  # the text parts of one answer are joined only here
     if code is None:
         report["error"] = f"the session did not end within {timeout / 60:.0f} minutes"
     elif code != 0:
@@ -517,5 +530,14 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
     return 1 if any("error" in report for report in reports.values()) else 0
 
 
+def _exit_on_signal(signum: int, _frame: object) -> None:
+    """Leave by the normal path, so that every ``finally`` runs, and let no later signal cut that short."""
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, _exit_on_signal)
     raise SystemExit(main())

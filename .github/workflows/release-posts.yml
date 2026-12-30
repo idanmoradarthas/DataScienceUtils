@@ -264,7 +264,8 @@ jobs:
 
       # The model step of the pi arm. The agent runs commands that the model chooses, among them `gh release view`, so it
       # gets the token of the run: it can only read (see permissions), the script gives the agent no other variable of
-      # the job, and removes the token from everything it writes.
+      # the job, and removes the token from everything it writes. `exec`: a cancelled run signals only the first process
+      # of a step, so that must be the script, which then ends the agent and cleans up, and not the shell.
       - name: Let the pi agent write the posts
         if: inputs.arm == 'pi'
         env:
@@ -278,7 +279,7 @@ jobs:
           THREADS: ${{ inputs.threads }}
           TIME_LIMIT: ${{ inputs.time_limit_minutes }}
         run: |
-          python .github/release/pi_posts.py \
+          exec python .github/release/pi_posts.py \
             --pack-file "$RUNNER_TEMP/reference/context_pack.md" \
             --root . \
             --repo "$REPOSITORY" \
@@ -302,8 +303,31 @@ jobs:
             grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | tr '\r' '\n' | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
           fi
 
+      # The pi script cleans post-out itself, but not when it is killed outright (GitHub forces a cancelled run to end
+      # after about 10 seconds). This step does not depend on the script: it stops what an agent left running, then
+      # removes links and special files, and every file that holds the token in its text or name. No check, no upload.
+      - name: Check what the pi arm is about to upload
+        id: checked
+        if: always() && inputs.arm == 'pi'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for environ in /proc/[0-9]*/environ; do
+            if grep -qz '^RELEASE_POSTS_SESSION=' "$environ" 2>/dev/null; then
+              pid="${environ#/proc/}"
+              kill -KILL "${pid%/environ}" 2>/dev/null || true
+            fi
+          done
+          token="${GH_TOKEN:?no token to look for}"
+          if [ -L post-out ]; then rm -f post-out; fi
+          if [ -d post-out ]; then
+            find post-out -depth -name "*$token*" -exec rm -rf -- {} +
+            find post-out ! -type f ! -type d -delete
+            { grep -rlZF -e "$token" post-out || true; } | xargs -0 -r rm -f --
+          fi
+
       - name: Upload the posts and the run files
-        if: always()
+        if: always() && (inputs.arm != 'pi' || steps.checked.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}

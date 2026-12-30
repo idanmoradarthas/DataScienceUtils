@@ -7,11 +7,16 @@ events, not how a real agent or model behaves. The context pack is built from th
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
+import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
+import textwrap
 import time
 
 import pytest
@@ -400,6 +405,33 @@ def test_the_token_is_removed_from_everything_the_script_writes(tmp_path: Path, 
     assert "The token is ***." in (out / "linkedin.md").read_text(encoding="utf-8")
 
 
+def test_the_token_is_removed_also_when_it_shows_only_after_the_events_are_read(tmp_path: Path, pack: str, capsys):
+    """A command can write to the events file itself: with JSON escapes, or cut in two parts of one answer."""
+    leak = "ghs_secret_of_the_run"
+    hidden = "\\u0067" + leak[1:]  # the same text for a JSON reader
+    answer = _assistant("", tokens=1100)
+    answer["message"]["content"] = [
+        {"type": "text", "text": f"One {leak}, two {leak[:7]}"},
+        {"type": "text", "text": f"{leak[7:]}."},
+    ]
+    events = _lines(_assistant("", (("read", {"path": leak}),)), _tool(leak), answer).replace(
+        f"One {leak}", f"One {hidden}"
+    )
+    events = events.replace(f'"path": "{leak}"', f'"path": "{hidden}"')
+    assert events.count(hidden) == 2
+    with _server() as server:
+        _, out = _run(tmp_path, pack, server, Agent(events), "--platform", "linkedin")
+    printed = capsys.readouterr()
+    assert leak not in printed.out + printed.err
+    assert (out / "linkedin.md").read_text(encoding="utf-8") == "One ***, two ***.\n"
+    for path in out.iterdir():
+        assert leak not in path.read_text(encoding="utf-8"), path.name
+    for line in (out / "pi_linkedin.jsonl").read_text(encoding="utf-8").splitlines():
+        with contextlib.suppress(json.JSONDecodeError):
+            assert leak not in json.dumps(json.loads(line))
+    assert _report(out)["posts"]["linkedin"]["tool_calls"] == [{"name": "read", "arguments": {"path": "***"}}]
+
+
 def test_the_post_cannot_start_a_workflow_command(tmp_path: Path, pack: str, capsys):
     """On GitHub Actions the printed posts stand between ``stop-commands`` lines."""
     with pytest.MonkeyPatch.context() as patch, _server() as server:
@@ -560,3 +592,91 @@ def test_no_command_of_the_agent_outlives_its_session(tmp_path: Path, monkeypatc
     while _running(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _running(pid)
+
+
+def test_the_first_signal_ends_the_run_and_later_ones_are_ignored():
+    """GitHub follows SIGINT with SIGTERM; the second must not cut the clean-up of the first short."""
+    before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            pi._exit_on_signal(signal.SIGTERM, None)
+        assert stopped.value.code == 128 + signal.SIGTERM
+        assert [signal.getsignal(number) for number in before] == [signal.SIG_IGN, signal.SIG_IGN]
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _program(path: Path, line: str) -> None:
+    path.write_text(f"#!/bin/sh\n{line}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="finds the processes in /proc, as on the runner")
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_a_cancelled_step_ends_the_agent_and_cleans_up(tmp_path: Path, pack: str, sent: int):
+    """The script of the workflow step runs as the runner starts it, and only its first process gets the signal."""
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release-posts.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Let the pi agent write the posts\n", 1)[1].split("\n      - ", 1)[0]
+    work, programs = tmp_path / "work", tmp_path / "bin"
+    pids, leak = tmp_path / "pids", "ghs_secret_of_the_run"
+    (work / ".github").mkdir(parents=True)
+    (work / ".github" / "release").symlink_to(REPO_ROOT / ".github" / "release", target_is_directory=True)
+    (tmp_path / "temp" / "reference").mkdir(parents=True)
+    (tmp_path / "temp" / "reference" / "context_pack.md").write_text(pack, encoding="utf-8")
+    fake_pi = tmp_path / "fake_pi.py"
+    fake_pi.write_text(
+        "import json, os, pathlib, subprocess, sys, time\n"
+        "content = [{'type': 'text', 'text': os.environ['GH_TOKEN']}]\n"
+        "message = {'role': 'toolResult', 'content': content}\n"
+        "print(json.dumps({'type': 'message_end', 'message': message}), flush=True)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+        "pathlib.Path('post-out/leak.txt').write_text(os.environ['GH_TOKEN'])\n"
+        f"pathlib.Path({str(pids) + '.new'!r}).write_text(f'{{os.getpid()}} {{child.pid}}')\n"
+        f"os.replace({str(pids) + '.new'!r}, {str(pids)!r})\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    programs.mkdir()
+    _program(programs / "python", f'exec "{sys.executable}" "$@"')
+    _program(programs / "pi", f'exec "{sys.executable}" "{fake_pi}" "$@"')
+    script = tmp_path / "step.sh"
+    script.write_text(textwrap.dedent(step.split("        run: |\n", 1)[1]), encoding="utf-8")
+    env = {
+        "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
+        "GH_TOKEN": leak,
+        "RUNNER_TEMP": str(tmp_path / "temp"),
+    }
+    env.update(REPOSITORY="owner/name", MODEL="fake:1b", PLATFORM="both", NUM_CTX="32768", MAX_TOKENS="1500")
+    env.update(THINK="off", THREADS="4", TIME_LIMIT="360")
+    started: list[int] = []
+    with _server() as server, (tmp_path / "log").open("wb") as log:
+        env["OLLAMA_HOST"] = server.host
+        entry = subprocess.Popen(["bash", "-e", str(script)], cwd=work, env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 30
+            while not pids.exists() and entry.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pids.exists(), (tmp_path / "log").read_text(encoding="utf-8")
+            started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
+            entry.send_signal(sent)
+            assert entry.wait(timeout=7.5) == 128 + sent  # the runner waits this long before its next signal
+            deadline = time.monotonic() + 5
+            while any(map(_running, started)) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not any(map(_running, started))
+        finally:
+            entry.kill()
+            entry.wait()
+            for pid in filter(_running, started):
+                os.kill(pid, signal.SIGKILL)
+    out = work / "post-out"
+    first = pp.PLATFORMS[0]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "context_pack.md",
+        f"pi_{first}.jsonl",
+        f"pi_{first}.log",
+        f"prompt_{first}.md",
+    ]
+    for path in out.iterdir():
+        assert leak not in path.read_text(encoding="utf-8"), path.name
