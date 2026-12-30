@@ -32,6 +32,23 @@ def parse_pins(text: str) -> list[tuple[str, str]]:
     return pins
 
 
+def _normalized(version: str) -> tuple:
+    """Return a PEP 440-normalized key; 1.5 and 1.5.0 compare equal."""
+    text = version.strip().lower().lstrip("v")
+    epoch, _, rest = text.rpartition("!")
+    if not rest:
+        epoch, rest = "0", text
+    rest = rest.split("+", 1)[0]
+    match = re.match(r"^(\d+(?:\.\d+)*)(.*)$", rest)
+    if not match:
+        return (int(epoch or 0), (), rest)
+    release = tuple(int(part) for part in match.group(1).split("."))
+    while release and release[-1] == 0:
+        release = release[:-1]
+    suffix = re.sub(r"[-_.]", "", match.group(2))
+    return (int(epoch or 0), release, suffix)
+
+
 def latest_version(name: str) -> str:
     """Return the latest version of a package on PyPI."""
     with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=30) as response:
@@ -47,7 +64,7 @@ def check(pins: list[tuple[str, str]], fetch=latest_version) -> list[str]:
         except Exception as error:  # advisory only: never fail the run
             lines.append(f"- `{name}` pinned at {pinned}: could not check ({error})")
             continue
-        if latest == pinned:
+        if _normalized(latest) == _normalized(pinned):
             lines.append(f"- `{name}` {pinned} is the latest on PyPI")
         else:
             lines.append(f"- `{name}` pinned at {pinned}, but {latest} is available on PyPI")

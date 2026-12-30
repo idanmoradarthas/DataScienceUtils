@@ -35,3 +35,9 @@ def test_check_never_raises_on_network_error():
 
     (line,) = check_skills_pins.check([("a", "1.0")], fetch=boom)
     assert "could not check" in line
+
+
+def test_check_treats_equivalent_versions_as_latest():
+    """1.5 and 1.5.0 are the same version under PEP 440."""
+    (line,) = check_skills_pins.check([("a", "1.5")], fetch=lambda name: "1.5.0")
+    assert "is the latest" in line
