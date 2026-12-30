@@ -41,3 +41,21 @@ def test_check_treats_equivalent_versions_as_latest():
     """1.5 and 1.5.0 are the same version under PEP 440."""
     (line,) = check_skills_pins.check([("a", "1.5")], fetch=lambda name: "1.5.0")
     assert "is the latest" in line
+
+
+def test_check_treats_pep440_aliases_as_latest():
+    """PEP 440 aliases such as 1.0c1 and 1.0rc1 are the same version."""
+    for pinned, latest in [
+        ("1.0c1", "1.0rc1"),
+        ("1.0alpha1", "1.0a1"),
+        ("1.0beta2", "1.0b2"),
+        ("1.0pre1", "1.0rc1"),
+        ("1.0preview1", "1.0rc1"),
+        ("1.0r1", "1.0post1"),
+        ("1.0rev1", "1.0post1"),
+        ("1.0-1", "1.0post1"),
+    ]:
+        (line,) = check_skills_pins.check(
+            [("a", pinned)], fetch=lambda name, latest=latest: latest
+        )
+        assert "is the latest" in line, (pinned, latest, line)

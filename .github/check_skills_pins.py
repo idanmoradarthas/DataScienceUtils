@@ -45,7 +45,22 @@ def _normalized(version: str) -> tuple:
     release = tuple(int(part) for part in match.group(1).split("."))
     while release and release[-1] == 0:
         release = release[:-1]
-    suffix = re.sub(r"[-_.]", "", match.group(2))
+    suffix = match.group(2)
+    if re.fullmatch(r"-\d+", suffix):  # implicit post release, e.g. 1.0-1
+        suffix = "post" + suffix[1:]
+    suffix = re.sub(r"[-_.]", "", suffix)
+    # PEP 440 aliases: alpha/beta/preview/pre/c and rev/r mean a/b/rc/post.
+    for alias, canonical in (
+        ("alpha", "a"),
+        ("beta", "b"),
+        ("preview", "rc"),
+        ("pre", "rc"),
+        ("rev", "post"),
+    ):
+        suffix = re.sub(rf"(?<![a-z]){alias}(?=\d|$)", canonical, suffix)
+    suffix = re.sub(r"(?<![a-z])c(?=\d|$)", "rc", suffix)
+    suffix = re.sub(r"(?<![a-z])r(?=\d|$)", "post", suffix)
+    suffix = re.sub(r"(a|b|rc|post|dev)$", r"\g<1>0", suffix)
     return (int(epoch or 0), release, suffix)
 
 
