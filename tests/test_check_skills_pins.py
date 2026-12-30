@@ -37,6 +37,12 @@ def test_check_never_raises_on_network_error():
     assert "could not check" in line
 
 
+def test_check_never_raises_on_invalid_pin_version():
+    """An invalid pinned version becomes a note, not an exception."""
+    (line,) = check_skills_pins.check([("a", "x!1.5.0")], fetch=lambda name: "1.5.0")
+    assert "could not check" in line
+
+
 def test_check_treats_equivalent_versions_as_latest():
     """1.5 and 1.5.0 are the same version under PEP 440."""
     (line,) = check_skills_pins.check([("a", "1.5")], fetch=lambda name: "1.5.0")

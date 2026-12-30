@@ -83,10 +83,11 @@ def check(pins: list[tuple[str, str]], fetch=latest_version) -> list[str]:
     for name, pinned in pins:
         try:
             latest = fetch(name)
+            is_latest = _normalized(latest) == _normalized(pinned)
         except Exception as error:  # advisory only: never fail the run
             lines.append(f"- `{name}` pinned at {pinned}: could not check ({error})")
             continue
-        if _normalized(latest) == _normalized(pinned):
+        if is_latest:
             lines.append(f"- `{name}` {pinned} is the latest on PyPI")
         else:
             lines.append(f"- `{name}` pinned at {pinned}, but {latest} is available on PyPI")
