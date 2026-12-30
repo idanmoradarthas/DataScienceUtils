@@ -48,11 +48,10 @@ SYMBOL_MODULES = {
     "plot_clusters": "ds_utils.unsupervised.cluster_projection",
     "plot_clusters_plotly": "ds_utils.unsupervised.cluster_projection",
     "plot_features_importance": "ds_utils.xai",
-    "draw_dot_data": "ds_utils.xai",
 }
 
 # Deprecated functions stay in the library for backwards compatibility but are not documented in skills or Sphinx
-DEPRECATED_API = {"draw_tree", "generate_decision_paths"}
+DEPRECATED_API = {"generate_decision_paths"}
 
 
 def find_signature_blocks():

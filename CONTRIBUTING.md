@@ -24,10 +24,6 @@ development tools (pytest, pytest-mpl, Ruff, and friends), matching CI.
 
 Some tests need system tools that pip cannot install:
 
-- **Graphviz** binaries, used by the tree-plotting code and its tests.
-  Install them with your system package manager, for example
-  `sudo apt-get install graphviz` on Debian/Ubuntu, `brew install graphviz`
-  on macOS, or `choco install graphviz` on Windows.
 - **Chromium**, used by Kaleido to render Plotly figures in tests on
   Windows CI. If Plotly image tests fail locally, check that a Chromium
   based browser is available.

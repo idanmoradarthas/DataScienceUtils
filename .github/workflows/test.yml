@@ -97,19 +97,9 @@ jobs:
           echo "MPLBACKEND=Agg" >> $env:GITHUB_ENV
         shell: powershell
 
-      - name: Install graphviz binaries for Linux (${{ runner.arch }})
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get -y install graphviz
-
-      - name: Install graphviz binaries & Chromium for Windows (${{ runner.arch }})
+      - name: Install Chromium for Windows (${{ runner.arch }})
         if: runner.os == 'Windows'
-        run: choco install -y graphviz chromium
-
-      - name: Install graphviz binaries for macOS (${{ runner.arch }})
-        if: runner.os == 'macOS'
-        run: brew install graphviz
+        run: choco install -y chromium
 
       - name: Sync dependencies
         run: uv sync --all-extras --dev

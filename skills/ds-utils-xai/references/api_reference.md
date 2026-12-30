@@ -5,10 +5,7 @@ Exhaustive parameter lists, function signatures, return specifications, and comm
 ## Import Paths
 
 ```python
-from ds_utils.xai import (
-    plot_features_importance,
-    draw_dot_data,
-)
+from ds_utils.xai import plot_features_importance
 ```
 
 ---
@@ -43,35 +40,8 @@ plot_features_importance(
 
 ---
 
-## draw_dot_data
-
-Renders a decision tree diagram from Graphviz DOT data into a matplotlib Axes.
-
-### Signature
-```python
-draw_dot_data(
-    dot_data: str,
-    *,
-    ax: Optional[matplotlib.axes.Axes] = None,
-    **kwargs,
-) -> matplotlib.axes.Axes
-```
-
-### Parameters
-- `dot_data`: Non-empty Graphviz DOT language string (e.g. from `sklearn.tree.export_graphviz(..., out_file=None)`).
-- `ax`: Optional target matplotlib axes.
-- `**kwargs`: Forwarded to `matplotlib.axes.Axes.imshow()`.
-
-### Returns
-- `matplotlib.axes.Axes`
-
-### Prerequisites
-- Requires system Graphviz binaries (`dot`) installed in `PATH` and Python package `pydotplus`.
-
----
-
 ## Related scikit-learn tools
 
-These scikit-learn functions complement `draw_dot_data` and work on a single decision tree:
-- `plot_tree(decision_tree, feature_names=..., class_names=..., filled=True, ax=...)`: draws the tree with matplotlib only, no Graphviz binary needed.
+These scikit-learn functions complement `plot_features_importance` and work on a single decision tree:
+- `plot_tree(decision_tree, feature_names=..., class_names=..., filled=True, ax=...)`: draws the tree with matplotlib only.
 - `export_text(decision_tree, feature_names=...)`: returns the tree rules as indented text; branches deeper than `max_depth` (default 10) are truncated.
