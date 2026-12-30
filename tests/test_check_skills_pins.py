@@ -55,7 +55,5 @@ def test_check_treats_pep440_aliases_as_latest():
         ("1.0rev1", "1.0post1"),
         ("1.0-1", "1.0post1"),
     ]:
-        (line,) = check_skills_pins.check(
-            [("a", pinned)], fetch=lambda name, latest=latest: latest
-        )
+        (line,) = check_skills_pins.check([("a", pinned)], fetch=lambda name, latest=latest: latest)
         assert "is the latest" in line, (pinned, latest, line)
