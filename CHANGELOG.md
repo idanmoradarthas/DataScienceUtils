@@ -1,12 +1,6 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
-
-### Breaking Changes
-
-- **XAI Tree Plotting**: `ds_utils.xai.draw_tree` and `ds_utils.xai.draw_dot_data` are removed, together with the `pydotplus` dependency and the system Graphviz requirement. Use `sklearn.tree.plot_tree` to draw a decision tree with matplotlib only. For custom DOT rendering, use Graphviz or pydot directly. The direct `pyparsing` dependency (previously capped below 3.3.0 for pydotplus compatibility) is also removed.
-
 ## [1.10.0] - 2026-12-10
 
 ### Breaking Changes
