@@ -75,7 +75,6 @@ The steps below assume:
 - Your fitted tree model: an ensemble (e.g. `rf = RandomForestClassifier().fit(X_train, y_train)`) and/or a single decision tree estimator `dt`.
 - Your training feature matrix `X_train`, held-out test splits `X_test`, `y_test`.
 - Feature column names list: `feature_names = list(X_train.columns)`.
-- Class label names from the plotted tree itself: `class_names = [str(c) for c in dt.classes_]` (a surrogate tree may not contain every class of the ensemble it explains).
 
 ```python
 import pandas as pd
@@ -133,6 +132,8 @@ Question: what specific decision logic, split thresholds, and leaf purities gove
 ```python
 from sklearn.tree import plot_tree
 
+# Derive names from the plotted tree itself: a surrogate may miss a class
+class_names = [str(c) for c in dt.classes_]
 fig, ax = plt.subplots(figsize=(14, 7))
 plot_tree(dt, feature_names=feature_names, class_names=class_names, filled=True, ax=ax)
 plt.close(fig)
