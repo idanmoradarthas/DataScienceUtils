@@ -1,16 +1,15 @@
 """Explainable AI (XAI) utilities, focusing on model interpretation."""
 
-from io import BytesIO, StringIO
+from io import StringIO
 import json
 import keyword
 import os
 from typing import List, Optional, Union
 import warnings
 
-from matplotlib import axes, image, pyplot as plt
+from matplotlib import axes, pyplot as plt
 import numpy as np
-import pydotplus
-from sklearn.tree import BaseDecisionTree, _tree as sklearn_tree, export_graphviz
+from sklearn.tree import BaseDecisionTree, _tree as sklearn_tree
 
 
 def _is_valid_identifier(name: object) -> bool:
@@ -92,65 +91,6 @@ def generate_decision_paths(
     result = output.getvalue()
     output.close()
     return result
-
-
-def draw_tree(
-    tree: BaseDecisionTree,
-    feature_names: Optional[List[str]] = None,
-    class_names: Optional[List[str]] = None,
-    *,
-    ax: Optional[axes.Axes] = None,
-    **kwargs,
-) -> axes.Axes:
-    """Plot a graph of the decision tree for easy interpretation.
-
-    :param tree: Decision tree.
-    :param feature_names: List of feature names.
-    :param class_names: List of class names or labels.
-    :param ax: Axes object to draw the plot onto, otherwise uses the current Axes.
-    :param kwargs: Additional keyword arguments passed to `matplotlib.axes.Axes.imshow()`.
-    :return: Axes object with the plot drawn onto it.
-    """
-    warnings.warn("This module is deprecated. Use sklearn.tree.plot_tree instead", DeprecationWarning, stacklevel=2)
-    dot_data = export_graphviz(
-        tree,
-        feature_names=feature_names,
-        out_file=None,
-        filled=True,
-        rounded=True,
-        special_characters=True,
-        class_names=class_names,
-    )
-    return draw_dot_data(dot_data, ax=ax, **kwargs)
-
-
-def draw_dot_data(dot_data: str, *, ax: Optional[axes.Axes] = None, **kwargs) -> axes.Axes:
-    """Plot a graph from Graphviz's Dot language string.
-
-    :param dot_data: Graphviz's Dot language string. Use sklearn.tree.export_graphviz to generate the dot data string.
-    :param ax: Axes object to draw the plot onto, otherwise uses the current Axes.
-    :param kwargs: Additional keyword arguments passed to `matplotlib.axes.Axes.imshow()`.
-    :return: Axes object with the plot drawn onto it.
-    :raises ValueError: If the dot_data is empty or invalid.
-    """
-    if not dot_data:
-        raise ValueError("dot_data must not be empty")
-
-    if ax is None:
-        _, ax = plt.subplots()
-
-    try:
-        sio = BytesIO()
-        graph = pydotplus.graph_from_dot_data(dot_data)
-        sio.write(graph.create_png())
-        sio.seek(0)
-        img = image.imread(sio, format="png")
-        ax.imshow(img, **kwargs)
-        ax.set_axis_off()
-    except Exception as e:
-        raise ValueError(f"Failed to create graph from dot data: {str(e)}")
-
-    return ax
 
 
 def plot_features_importance(
