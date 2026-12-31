@@ -154,6 +154,10 @@ def append_tags_to_frame(
     x_train_reduced = X_train.drop(columns=[field_name])
     x_test_reduced = X_test.drop(columns=[field_name])
 
+    collisions = sorted((set(x_train_reduced.columns) | set(x_test_reduced.columns)) & set(feature_names))
+    if collisions:
+        raise ValueError(f"Tag columns collide with existing columns: {collisions}. Use a prefix to disambiguate them.")
+
     # concat (not merge on index) so duplicate index labels cannot multiply rows.
     return (
         pd.concat([x_train_reduced, x_train_tags], axis=1),

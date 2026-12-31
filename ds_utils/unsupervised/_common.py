@@ -19,6 +19,11 @@ def _center_by_label(labels, cluster_centers):
     non_noise_labels = [label for label in unique_labels if label != -1]
     if len(non_noise_labels) != len(unique_labels) and len(centers) == len(non_noise_labels):
         return dict(zip(non_noise_labels, centers))
+    # KMeans can leave centers unoccupied: integer labels are then center indices.
+    if len(centers) > len(non_noise_labels) and all(
+        float(label).is_integer() and 0 <= int(label) < len(centers) for label in non_noise_labels
+    ):
+        return {label: centers[int(label)] for label in non_noise_labels}
     raise ValueError("Number of cluster centers must match the number of unique labels.")
 
 

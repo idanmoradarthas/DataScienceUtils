@@ -341,3 +341,11 @@ def test_append_tags_to_frame_duplicate_index_does_not_multiply_rows():
     assert train_result["tag_x"].tolist() == [1, 0]
     assert train_result["tag_y"].tolist() == [0, 1]
     assert test_result["tag_x"].tolist() == [1]
+
+
+def test_append_tags_to_frame_column_collision_raises():
+    """Regression: a tag must not silently shadow an existing column."""
+    x_train = pd.DataFrame({"name": ["a"], "tags": ["name"]})
+    x_test = pd.DataFrame({"name": ["b"], "tags": ["name"]})
+    with pytest.raises(ValueError, match="collide with existing columns"):
+        append_tags_to_frame(x_train, x_test, "tags")
