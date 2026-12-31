@@ -258,10 +258,15 @@ def test_a_session_sees_neither_the_context_pack_nor_the_other_session(tmp_path:
 
 
 def test_what_the_agent_wrote_into_the_artifact_folder_is_removed(tmp_path: Path, pack: str):
-    """A command can write the token into the folder that is uploaded, also under the name of a file of the script."""
+    """A command can write the token into the folder that is uploaded, also under the name of a file of the script.
+
+    The marker that lets the workflow keep the folder is made only after it has been written again.
+    """
+    rebuilt = tmp_path / "posts-rebuilt"
 
     class Writing(Agent):
         def __call__(self, *args):
+            assert not rebuilt.exists()
             (tmp_path / "post-out" / "sub").mkdir()
             for name in ("agent-debug.log", "linkedin.md", "sub/environment"):
                 (tmp_path / "post-out" / name).write_text("ghs_secret_of_the_run", encoding="utf-8")
@@ -269,9 +274,10 @@ def test_what_the_agent_wrote_into_the_artifact_folder_is_removed(tmp_path: Path
 
     agent = Writing(_lines(_assistant(error="boom")), code=1)
     with _server() as server:
-        _, out = _run(tmp_path, pack, server, agent, "--platform", "linkedin")
+        _, out = _run(tmp_path, pack, server, agent, "--platform", "linkedin", "--rebuilt-file", str(rebuilt))
     written = ["context_pack.md", "pi_linkedin.jsonl", "pi_linkedin.log", "prompt_linkedin.md", "run_report.json"]
     assert sorted(path.name for path in out.iterdir()) == written
+    assert rebuilt.is_file()
 
 
 def test_an_artifact_folder_with_files_in_it_stops_the_run(tmp_path: Path, pack: str, capsys):
@@ -280,9 +286,10 @@ def test_an_artifact_folder_with_files_in_it_stops_the_run(tmp_path: Path, pack:
     (tmp_path / "post-out" / "context_pack.md").write_text("of the last release", encoding="utf-8")
     agent = Agent(_good_events(pack))
     with _server() as server:
-        code, out = _run(tmp_path, pack, server, agent)
+        code, out = _run(tmp_path, pack, server, agent, "--rebuilt-file", str(tmp_path / "posts-rebuilt"))
     assert code == 2
     assert not agent.commands
+    assert not (tmp_path / "posts-rebuilt").exists()  # the folder is not the script's: the workflow discards it
     assert "must be new or empty" in capsys.readouterr().err
     assert (out / "context_pack.md").read_text(encoding="utf-8") == "of the last release"
     assert (tmp_path / "reference" / "context_pack.md").exists()
@@ -670,6 +677,7 @@ def test_a_cancelled_step_ends_the_agent_and_cleans_up(tmp_path: Path, pack: str
             entry.wait()
             for pid in filter(_running, started):
                 os.kill(pid, signal.SIGKILL)
+    assert (tmp_path / "temp" / "posts-rebuilt").is_file()  # the workflow keeps the folder
     out = work / "post-out"
     first = pp.PLATFORMS[0]
     assert sorted(path.name for path in out.iterdir()) == [

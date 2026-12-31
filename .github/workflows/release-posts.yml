@@ -290,7 +290,23 @@ jobs:
             --num-thread "${THREADS:-$(nproc)}" \
             --think "$THINK" \
             --timeout "$(( (TIME_LIMIT - 30) * 60 ))" \
+            --rebuilt-file "$RUNNER_TEMP/posts-rebuilt" \
             --out-dir post-out
+
+      # The script writes post-out only after the sessions, and then creates the marker. Without the marker (it was killed
+      # outright, or stopped before that) whatever is in the folder came from the agent. So before a step writes into it:
+      # stop what an agent left running, and discard a folder the script did not finish.
+      - name: Stop the agent and discard an unfinished folder
+        id: cleared
+        if: always() && inputs.arm == 'pi'
+        run: |
+          for environ in /proc/[0-9]*/environ; do
+            if grep -qz '^RELEASE_POSTS_SESSION=' "$environ" 2>/dev/null; then
+              pid="${environ#/proc/}"
+              kill -KILL "${pid%/environ}" 2>/dev/null || true
+            fi
+          done
+          if [ ! -f "$RUNNER_TEMP/posts-rebuilt" ]; then rm -rf -- post-out; fi
 
       - name: Show what the Ollama server reported
         if: always()
@@ -303,21 +319,14 @@ jobs:
             grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | tr '\r' '\n' | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
           fi
 
-      # The pi script cleans post-out itself, but not when it is killed outright (GitHub forces a cancelled run to end
-      # after about 10 seconds). This step does not depend on the script: it stops what an agent left running, then
-      # removes links and special files, and every file that holds the token in its text or name. No check, no upload.
+      # A last check that does not depend on the script, after everything has been written into the folder: remove links
+      # and special files, and every file that holds the token in its text or name. No check, no upload.
       - name: Check what the pi arm is about to upload
         id: checked
         if: always() && inputs.arm == 'pi'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for environ in /proc/[0-9]*/environ; do
-            if grep -qz '^RELEASE_POSTS_SESSION=' "$environ" 2>/dev/null; then
-              pid="${environ#/proc/}"
-              kill -KILL "${pid%/environ}" 2>/dev/null || true
-            fi
-          done
           token="${GH_TOKEN:?no token to look for}"
           if [ -L post-out ]; then rm -f post-out; fi
           if [ -d post-out ]; then
@@ -327,7 +336,7 @@ jobs:
           fi
 
       - name: Upload the posts and the run files
-        if: always() && (inputs.arm != 'pi' || steps.checked.outcome == 'success')
+        if: always() && (inputs.arm != 'pi' || (steps.cleared.outcome == 'success' && steps.checked.outcome == 'success'))
         uses: actions/upload-artifact@v7
         with:
           name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}

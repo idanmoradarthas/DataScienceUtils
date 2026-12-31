@@ -180,6 +180,7 @@ def test_the_steps_run_in_the_order_that_fails_early_and_keeps_the_model_last():
         "Pull the model",
         "Write the posts",
         "Let the pi agent write the posts",
+        "Stop the agent and discard an unfinished folder",
         "Show what the Ollama server reported",
         "Check what the pi arm is about to upload",
         "Upload the posts and the run files",
@@ -302,13 +303,15 @@ def test_the_model_step_has_the_settings_of_the_ollama_server_and_no_credentials
 def test_the_posts_and_the_run_files_are_uploaded_even_when_a_check_or_the_model_fails():
     """The artifact is the way to read the posts after the run; it is uploaded with ``always()``.
 
-    In the pi arm the upload also needs the check of the folder to have succeeded.
+    In the pi arm the upload also needs both steps that clean the folder to have succeeded.
     """
     upload = _step("Upload the posts")
-    assert "if: always() && (inputs.arm != 'pi' || steps.checked.outcome == 'success')\n" in upload
-    check = _step("Check what the pi arm")
-    assert "id: checked" in check
-    assert "if: always() && inputs.arm == 'pi'" in check
+    condition = "(steps.cleared.outcome == 'success' && steps.checked.outcome == 'success')"
+    assert f"if: always() && (inputs.arm != 'pi' || {condition})\n" in upload
+    for name, step_id in (("Stop the agent", "cleared"), ("Check what the pi arm", "checked")):
+        assert f"id: {step_id}\n" in _step(name)
+        assert "if: always() && inputs.arm == 'pi'" in _step(name)
+    assert '--rebuilt-file "$RUNNER_TEMP/posts-rebuilt"' in _step("Let the pi agent write the posts")
     assert "path: post-out/" in upload
     assert "name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}" in upload
     assert "retention-days: 30" in upload
@@ -319,23 +322,102 @@ def _script(step: str) -> str:
     return textwrap.dedent(_step(step).split("run: |\n", 1)[1])
 
 
-def _check_folder(work: Path, marker: str, token: str) -> subprocess.CompletedProcess:
-    """Run the step that checks the folder of the pi arm in ``work``, the way the runner runs a ``run:`` step.
+def _run_step(step: str, work: Path, *, marker: str = "", **env: str) -> subprocess.CompletedProcess:
+    """Run the script of a step in ``work``, the way the runner runs a ``run:`` step.
 
-    The variable that marks the processes of an agent is renamed, so that the step cannot stop the agent of a test
-    that runs at the same time.
+    The variable that marks the processes of an agent is renamed to ``marker``, so that no step can stop the agent of
+    a test that runs at the same time.
     """
-    script = _script("Check what the pi arm")
-    assert f"^{pi.SESSION_VARIABLE}=" in script
-    script = script.replace(f"^{pi.SESSION_VARIABLE}=", f"^{marker}=")
-    env = {"PATH": os.environ["PATH"], "GH_TOKEN": token}
-    return subprocess.run(["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True, check=False)
+    script = _script(step).replace(f"^{pi.SESSION_VARIABLE}=", f"^{marker or f'CHECK_{uuid.uuid4().hex}'}=")
+    env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(work / "temp"), **env}
+    process = subprocess.Popen(
+        ["bash", "-e", "-c", script],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)  # a copy blocked on a named pipe would outlive the shell
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+
+
+def _finished(work: Path) -> None:
+    """Leave the marker the script writes once the folder holds its own files only."""
+    (work / "temp").mkdir(exist_ok=True)
+    (work / "temp" / "posts-rebuilt").touch()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
-def test_the_check_before_the_upload_removes_the_token_links_and_what_an_agent_left_running(tmp_path: Path):
-    """It does not depend on the script, which cleans nothing up when it is killed outright."""
-    token, marker = "ghs_secret_of_the_run", f"CHECK_{uuid.uuid4().hex}"
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "unfinished"])
+def test_what_an_agent_left_running_is_stopped_and_only_a_finished_folder_is_kept(tmp_path: Path, finished: bool):
+    """Without the marker of the script, nothing in the folder is known to be its own."""
+    assert f"^{pi.SESSION_VARIABLE}=" in _script("Stop the agent")
+    marker = f"CHECK_{uuid.uuid4().hex}"
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    (folder / "linkedin.md").write_text("Who wrote this?\n", encoding="utf-8")
+    if finished:
+        _finished(tmp_path)
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={marker: "1"})
+    try:
+        done = _run_step("Stop the agent", tmp_path, marker=marker)
+        assert done.returncode == 0, done.stderr
+        assert left.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        left.kill()
+        left.wait()
+    assert folder.exists() is finished
+    assert (folder / "linkedin.md").exists() is finished
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_after_a_forced_kill_only_the_server_logs_are_uploaded(tmp_path: Path):
+    """The steps run in the order of the workflow on what a killed script leaves: no marker, the agent's files.
+
+    A named pipe where the server log is copied to would hang the copy, and the job, if it were still there.
+    """
+    (tmp_path / "temp").mkdir()
+    for name in ("ollama-server.log", "pull.log"):
+        (tmp_path / "temp" / name).write_text("runner started\n", encoding="utf-8")
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    os.mkfifo(folder / "ollama-server.log")
+    (folder / "agent-notes.txt").write_text("anything\n", encoding="utf-8")
+    assert _run_step("Stop the agent", tmp_path).returncode == 0
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["ollama-server.log", "pull.log"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_a_link_in_the_place_of_the_folder_is_removed_and_never_followed(tmp_path: Path):
+    """``post-out`` itself can be made a link, and an upload would follow it."""
+    assert _run_step("Stop the agent", tmp_path).returncode == 0  # nothing was written yet
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("t0ken", encoding="utf-8")
+    for finished in (False, True):
+        (tmp_path / "post-out").symlink_to(outside, target_is_directory=True)
+        if finished:
+            _finished(tmp_path)
+            assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+        else:
+            assert _run_step("Stop the agent", tmp_path).returncode == 0
+        assert not (tmp_path / "post-out").is_symlink()
+        assert (outside / "keep.txt").read_text(encoding="utf-8") == "t0ken"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_the_check_before_the_upload_removes_the_token_and_the_links(tmp_path: Path):
+    """It does not depend on the script, and fails without a token to look for, so that nothing is uploaded."""
+    token = "ghs_secret_of_the_run"
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text(token, encoding="utf-8")
@@ -350,31 +432,11 @@ def test_the_check_before_the_upload_removes_the_token_links_and_what_an_agent_l
     (folder / "file-link").symlink_to(outside / "keep.txt")
     (folder / "folder-link").symlink_to(outside, target_is_directory=True)
     os.mkfifo(folder / "pipe")
-    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={marker: "1"})
-    try:
-        done = _check_folder(tmp_path, marker, token)
-        assert done.returncode == 0, done.stderr
-        assert left.wait(timeout=10) == -signal.SIGKILL
-    finally:
-        left.kill()
-        left.wait()
+    done = _run_step("Check what the pi arm", tmp_path, GH_TOKEN=token)
+    assert done.returncode == 0, done.stderr
     assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == ["deep", "linkedin.md"]
     assert (outside / "keep.txt").read_text(encoding="utf-8") == token  # a link is removed, never followed
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
-def test_the_check_before_the_upload_removes_a_folder_that_became_a_link_and_fails_without_a_token(tmp_path: Path):
-    """A link in the place of ``post-out`` would upload its target; without the token nothing can be checked."""
-    marker = f"CHECK_{uuid.uuid4().hex}"
-    assert _check_folder(tmp_path, marker, "t0ken").returncode == 0  # nothing was written yet
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "keep.txt").write_text("t0ken", encoding="utf-8")
-    (tmp_path / "post-out").symlink_to(outside, target_is_directory=True)
-    assert _check_folder(tmp_path, marker, "t0ken").returncode == 0
-    assert not (tmp_path / "post-out").is_symlink()
-    assert (outside / "keep.txt").is_file()
-    assert _check_folder(tmp_path, marker, "").returncode != 0
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="").returncode != 0
 
 
 def test_the_actions_are_the_versions_of_the_other_release_workflows():

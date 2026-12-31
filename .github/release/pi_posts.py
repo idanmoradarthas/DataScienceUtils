@@ -16,8 +16,9 @@ The agent runs commands that the model chooses, so it gets a small environment (
 the run), and the workflow gives the job a token that can only read. A session has a temporary folder that is removed
 when it ends, and nothing it started keeps running. The token is removed from every file and line this script writes,
 and ``--out-dir``, which must be new or empty, is written again after the sessions with those files only. SIGINT and
-SIGTERM, which a cancelled run sends, end the script the same way; a process that is killed outright cleans up nothing,
-so the workflow checks the folder once more before it uploads it. Nothing is posted, committed or published.
+SIGTERM, which a cancelled run sends, end the script the same way. A process that is killed outright cleans up nothing:
+``--rebuilt-file`` is created only once ``--out-dir`` has been written again, so without it the workflow discards the
+folder, and it checks what is left before it uploads it. Nothing is posted, committed or published.
 """
 
 from __future__ import annotations
@@ -372,6 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--think", choices=tuple(REASONING_EFFORT), default="off", help="thinking flag of the model")
     parser.add_argument("--timeout", type=float, default=12600.0, help="time budget of the run in seconds")
     parser.add_argument("--out-dir", type=Path, default=Path("post-out"))
+    parser.add_argument("--rebuilt-file", type=Path, help="file to create once --out-dir holds the script's files only")
     parser.add_argument("--pi", default="pi", help="the pi command (default: %(default)s)")
     return parser
 
@@ -437,6 +439,8 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
             )
     finally:  # also when the run is interrupted
         _write_files(args.out_dir, kept)
+        if args.rebuilt_file:
+            args.rebuilt_file.write_text("", encoding="utf-8")  # only now is nothing in the folder the agent's
 
     for platform in platforms:
         session, report = sessions[platform], reports[platform]
