@@ -77,8 +77,10 @@ def plot_roc_curve_with_thresholds_annotations(
         try:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=UndefinedMetricWarning)
+                # roc_auc_score has no pos_label; binarize so AUC matches the plotted curve.
+                auc_y_true = (y_true == positive_label).astype(int) if positive_label is not None else y_true
                 auc_score = roc_auc_score(
-                    y_true,
+                    auc_y_true,
                     y_scores,
                     average=average,
                     sample_weight=sample_weight,
