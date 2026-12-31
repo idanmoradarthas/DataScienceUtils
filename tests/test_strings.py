@@ -178,7 +178,11 @@ def test_append_tags_to_frame_empty_dataframes(request, x_train, x_test):
     x_train_with_tags, x_test_with_tags = append_tags_to_frame(x_train, x_test, "article_tags", "tag_")
     if request.node.callspec.id == "empty_train":
         assert x_train_with_tags.empty
-    assert x_test_with_tags.empty
+        # Empty train must not delete valid test rows.
+        assert len(x_test_with_tags) == 1
+        assert list(x_test_with_tags.columns) == ["article_name"]
+    else:
+        assert x_test_with_tags.empty
 
 
 def test_append_tags_to_frame_truly_empty():
@@ -326,3 +330,14 @@ def test_significant_terms_custom_vectorizer(mocker):
 
     expected = pd.Series([1.0, 1.0], index=["document", "second"])
     pd.testing.assert_series_equal(expected, terms, check_like=True)
+
+
+def test_append_tags_to_frame_duplicate_index_does_not_multiply_rows():
+    """Regression: duplicate index labels must not multiply or mispair rows."""
+    x_train = pd.DataFrame({"name": ["a", "b"], "tags": ["x", "y"]}, index=[0, 0])
+    x_test = pd.DataFrame({"name": ["c"], "tags": ["x"]}, index=[0])
+    train_result, test_result = append_tags_to_frame(x_train, x_test, "tags", "tag_")
+    assert len(train_result) == 2
+    assert train_result["tag_x"].tolist() == [1, 0]
+    assert train_result["tag_y"].tolist() == [0, 1]
+    assert test_result["tag_x"].tolist() == [1]

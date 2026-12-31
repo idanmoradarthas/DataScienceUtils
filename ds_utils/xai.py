@@ -36,9 +36,8 @@ def _recurse(
     else:
         values = tree.value[node][0]
         index = int(np.argmax(values))
-        prob_array = values / np.sum(values)
-        if np.max(prob_array) >= 1:
-            prob_array = values / (np.sum(values) + 1)
+        total = np.sum(values)
+        prob_array = values / total if total else np.zeros_like(values, dtype=float)
         class_name = class_names[index] if class_names else f"class_{index}"
         output.write(f"{indent}# return class {class_name} with probability {prob_array[index]:.4f}{os.linesep}")
         output.write(

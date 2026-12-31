@@ -62,9 +62,9 @@ def test_print_decision_paths(tree_name, expected_name, decision_tree_generate_d
         + os.linesep
         + "  if petal_width_cm <= 0.8000:"
         + os.linesep
-        + "    # return class setosa with probability 0.5000"
+        + "    # return class setosa with probability 1.0000"
         + os.linesep
-        + '    return ("setosa", 0.5000)'
+        + '    return ("setosa", 1.0000)'
         + os.linesep
         + "  else:  # if petal_width_cm > 0.8000"
         + os.linesep
@@ -92,9 +92,9 @@ def test_print_decision_paths(tree_name, expected_name, decision_tree_generate_d
         + os.linesep
         + "      else:  # if petal_length_cm > 4.8500"
         + os.linesep
-        + "        # return class virginica with probability 0.5000"
+        + "        # return class virginica with probability 1.0000"
         + os.linesep
-        + '        return ("virginica", 0.5000)'
+        + '        return ("virginica", 1.0000)'
         + os.linesep
     )
 
@@ -113,9 +113,9 @@ def test_print_decision_paths_no_feature_names(decision_tree_generate_decision_p
         + os.linesep
         + "  if feature_3 <= 0.8000:"
         + os.linesep
-        + "    # return class setosa with probability 0.5000"
+        + "    # return class setosa with probability 1.0000"
         + os.linesep
-        + '    return ("setosa", 0.5000)'
+        + '    return ("setosa", 1.0000)'
         + os.linesep
         + "  else:  # if feature_3 > 0.8000"
         + os.linesep
@@ -143,9 +143,9 @@ def test_print_decision_paths_no_feature_names(decision_tree_generate_decision_p
         + os.linesep
         + "      else:  # if feature_2 > 4.8500"
         + os.linesep
-        + "        # return class virginica with probability 0.5000"
+        + "        # return class virginica with probability 1.0000"
         + os.linesep
-        + '        return ("virginica", 0.5000)'
+        + '        return ("virginica", 1.0000)'
         + os.linesep
     )
 
@@ -168,9 +168,9 @@ def test_print_decision_paths_no_class_names(decision_tree_generate_decision_pat
         + os.linesep
         + "  if petal_width_cm <= 0.8000:"
         + os.linesep
-        + "    # return class class_0 with probability 0.5000"
+        + "    # return class class_0 with probability 1.0000"
         + os.linesep
-        + '    return ("class_0", 0.5000)'
+        + '    return ("class_0", 1.0000)'
         + os.linesep
         + "  else:  # if petal_width_cm > 0.8000"
         + os.linesep
@@ -198,9 +198,9 @@ def test_print_decision_paths_no_class_names(decision_tree_generate_decision_pat
         + os.linesep
         + "      else:  # if petal_length_cm > 4.8500"
         + os.linesep
-        + "        # return class class_2 with probability 0.5000"
+        + "        # return class class_2 with probability 1.0000"
         + os.linesep
-        + '        return ("class_2", 0.5000)'
+        + '        return ("class_2", 1.0000)'
         + os.linesep
     )
 
@@ -295,3 +295,12 @@ def test_generate_decision_paths_escaped_class_names():
         assert 0.0 <= prob <= 1.0
         predicted_classes.add(predicted_class)
     assert predicted_classes == set(class_names)
+
+
+def test_pure_leaf_probability_is_one():
+    """Regression: a pure leaf reports probability 1.0, not 0.5."""
+    tree = DecisionTreeClassifier(random_state=0).fit([[0.0], [1.0]], [0, 1])
+    with pytest.warns(DeprecationWarning, match="This module is deprecated"):
+        result = generate_decision_paths(tree, ["x"], ["a", "b"])
+    assert "1.0000" in result
+    assert "probability 0.5000" not in result

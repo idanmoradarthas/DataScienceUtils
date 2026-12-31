@@ -103,8 +103,11 @@ def append_tags_to_frame(
     :return: A tuple containing the transformed train and test DataFrames.
     :raise KeyError: If `field_name` is not in the input dataframes.
     """
-    if X_train.empty:
-        return pd.DataFrame(), pd.DataFrame()
+    if len(X_train) == 0:
+        # No training rows means no vocabulary, but the test rows must survive.
+        train_result = X_train.drop(columns=[field_name], errors="ignore")
+        test_result = X_test.drop(columns=[field_name], errors="ignore")
+        return train_result, test_result
 
     x_train_filled = X_train[field_name].fillna("")
 
@@ -151,9 +154,10 @@ def append_tags_to_frame(
     x_train_reduced = X_train.drop(columns=[field_name])
     x_test_reduced = X_test.drop(columns=[field_name])
 
+    # concat (not merge on index) so duplicate index labels cannot multiply rows.
     return (
-        pd.merge(x_train_reduced, x_train_tags, left_index=True, right_index=True, how="left"),
-        pd.merge(x_test_reduced, x_test_tags, left_index=True, right_index=True, how="left"),
+        pd.concat([x_train_reduced, x_train_tags], axis=1),
+        pd.concat([x_test_reduced, x_test_tags], axis=1),
     )
 
 

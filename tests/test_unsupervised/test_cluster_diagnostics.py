@@ -144,3 +144,27 @@ def test_magnitude_vs_cardinality_invalid_distance_function(mocker, iris_data):
     iris_x, labels, cluster_centers = iris_data
     with pytest.raises(ValueError, match="Invalid distance_function provided."):
         plot_magnitude_vs_cardinality(iris_x.values, labels, cluster_centers, mocker.Mock(side_effect=TypeError))
+
+
+def test_magnitude_vs_cardinality_uses_counts_not_labels():
+    """Regression: x values are cluster sizes, not the label values themselves."""
+    X = np.array([[0.0], [1.0], [2.0], [10.0]])
+    labels = np.array([0, 0, 0, 1])
+    centers = np.array([[0.0], [10.0]])
+    fig, ax = plt.subplots()
+    plot_magnitude_vs_cardinality(X, labels, centers, lambda a, b: float(abs(a[0] - b[0])), ax=ax)
+    offsets = ax.collections[0].get_offsets()
+    assert sorted(map(tuple, offsets.tolist())) == [(1.0, 0.0), (3.0, 3.0)]
+    plt.close(fig)
+
+
+def test_cluster_magnitude_non_index_labels_and_noise():
+    """Regression: labels need not be 0..n-1, and DBSCAN noise (-1) has no center."""
+    X = np.array([[0.0], [2.0], [10.0], [100.0]])
+    labels = np.array([1, 1, 2, -1])
+    centers = np.array([[0.0], [10.0]])
+    fig, ax = plt.subplots()
+    plot_cluster_magnitude(X, labels, centers, lambda a, b: float(abs(a[0] - b[0])), ax=ax)
+    heights = [patch.get_height() for patch in ax.patches]
+    assert heights == [2.0, 0.0]
+    plt.close(fig)

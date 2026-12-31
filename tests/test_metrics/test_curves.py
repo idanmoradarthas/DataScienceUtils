@@ -351,3 +351,12 @@ def test_plot_precision_recall_curve_chance_level_explicit_positive_label(mocker
     # This naming convention is consistent with scikit-learn's PrecisionRecallDisplay.
     expected_name = f"Chance level (AP = {prevalence_0:0.2f})"
     assert chance_level_trace.name == expected_name
+
+
+def test_roc_auc_legend_respects_positive_label():
+    """Regression: AUC in the legend must match the curve for positive_label."""
+    y_true = np.array([0, 0, 1, 1])
+    # Perfect scores when class 0 is the positive class.
+    scores = {"model": np.array([0.9, 0.8, 0.2, 0.1])}
+    fig = plot_roc_curve_with_thresholds_annotations(y_true, scores, positive_label=0)
+    assert "AUC = 1.00" in fig.data[0].name

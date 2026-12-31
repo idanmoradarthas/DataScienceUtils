@@ -64,9 +64,6 @@ def plot_cluster_magnitude(
     if len(X) != len(labels):
         raise ValueError("X and labels must have the same length.")
 
-    if len(cluster_centers) != len(np.unique(labels)):
-        raise ValueError("Number of cluster centers must match the number of unique labels.")
-
     try:
         magnitude = _extract_magnitude(X, labels, cluster_centers, distance_function)
     except TypeError:
@@ -110,12 +107,9 @@ def plot_magnitude_vs_cardinality(
     if len(X) != len(labels):
         raise ValueError("X and labels must have the same length.")
 
-    if len(cluster_centers) != len(np.unique(labels)):
-        raise ValueError("Number of cluster centers must match the number of unique labels.")
-
     try:
         cardinality = pd.DataFrame(_extract_cardinality(labels))
-        cardinality = cardinality.rename(columns={"labels": "Cardinality"})
+        cardinality = cardinality.rename(columns={"count": "Cardinality"})
         magnitude = pd.DataFrame(_extract_magnitude(X, labels, cluster_centers, distance_function))
         magnitude = magnitude.rename(columns={"distance": "Magnitude"})
     except TypeError:
