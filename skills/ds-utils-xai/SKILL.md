@@ -133,8 +133,9 @@ Question: what specific decision logic, split thresholds, and leaf purities gove
 from sklearn.tree import plot_tree
 
 # Derive names from the tree being plotted (Step 2 may have replaced dt;
-# a surrogate tree may not contain every class of the ensemble it explains)
-class_names = [str(c) for c in dt.classes_]
+# a surrogate tree may not contain every class of the ensemble it explains,
+# and a regressor has no classes_ at all)
+class_names = [str(c) for c in dt.classes_] if hasattr(dt, "classes_") else None
 fig, ax = plt.subplots(figsize=(14, 7))
 plot_tree(dt, feature_names=feature_names, class_names=class_names, filled=True, ax=ax)
 plt.close(fig)
