@@ -302,6 +302,7 @@ def _plot_categorical_vs_numeric(
             order = [cat for cat in series.cat.categories if cat in present]
         else:
             order = list(series.unique())
+    hue_order = kwargs.pop("hue_order", order)
     sns.violinplot(
         x=categorical_feature,
         y=numeric_feature,
@@ -309,7 +310,7 @@ def _plot_categorical_vs_numeric(
         data=df_plot_complete,
         ax=ax,
         order=order,
-        hue_order=order,
+        hue_order=hue_order,
         **kwargs,
     )
 

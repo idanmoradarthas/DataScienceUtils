@@ -96,6 +96,17 @@ def test_regression_auc_score_normalization_max_error_too_small():
         regression_auc_score(y_true, y_pred, normalization_max_error=5.0)
 
 
+@pytest.mark.parametrize("normalization_max_error", [np.nan, np.inf, -np.inf])
+def test_regression_auc_score_non_finite_normalization_max_error(normalization_max_error):
+    """A non-finite normalization denominator must not yield an unnormalized score."""
+    with pytest.raises(ValueError, match="normalization_max_error.*finite"):
+        regression_auc_score(
+            np.array([0.0, 0.0]),
+            np.array([10.0, 10.0]),
+            normalization_max_error=normalization_max_error,
+        )
+
+
 def test_regression_auc_score_worse_model_has_higher_aoc():
     """Test that a worse model produces a higher AOC."""
     y_true = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
@@ -203,3 +214,11 @@ def test_plot_rec_curve_keeps_local_sampling_resolution():
     assert steady.x.max() == 10000.0
     reached = steady.x[np.asarray(steady.y) >= 1.0]
     assert reached.min() == pytest.approx(1.0, abs=0.01)
+
+
+def test_plot_rec_curve_non_finite_regressor_listed_first():
+    """A NaN regressor must not poison the shared normalization denominator."""
+    y_true = np.array([0.0, 0.0])
+    predictions = {"bad": np.array([np.nan, 1.0]), "good": np.array([1.0, 1.0])}
+    with pytest.raises(ValueError, match="bad.*non-finite"):
+        plot_rec_curve_with_annotations(y_true, predictions)

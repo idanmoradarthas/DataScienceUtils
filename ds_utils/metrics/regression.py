@@ -94,6 +94,10 @@ def regression_auc_score(
 
     max_error = np.max(np.abs(y_true - y_pred))
 
+    if not np.isfinite(max_error):
+        raise ValueError("y_true and y_pred must contain only finite values")
+    if normalization_max_error is not None and not np.isfinite(normalization_max_error):
+        raise ValueError(f"normalization_max_error ({normalization_max_error}) must be finite")
     if normalization_max_error is not None and normalization_max_error < max_error:
         raise ValueError(
             f"normalization_max_error ({normalization_max_error}) must be at least the "
@@ -169,10 +173,13 @@ def plot_rec_curve_with_annotations(
 
     # One common tolerance range / normalization denominator for every model,
     # so neither the curves nor the legend AOC values use a per-model maximum.
-    common_max_error = max(
-        (np.max(np.abs(y_true - y_pred)) for y_pred in predictions.values()),
-        default=0.0,
-    )
+    max_errors = {}
+    for regressor_name, y_pred in predictions.items():
+        max_error = np.max(np.abs(y_true - y_pred))
+        if not np.isfinite(max_error):
+            raise ValueError(f"Regressor {regressor_name} has non-finite errors; predictions must be finite")
+        max_errors[regressor_name] = max_error
+    common_max_error = max(max_errors.values(), default=0.0)
 
     for regressor_name, y_pred in predictions.items():
         try:

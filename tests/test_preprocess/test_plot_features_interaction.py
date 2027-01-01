@@ -489,3 +489,11 @@ def test_categorical_rug_markers_follow_category_order():
     assert red
     assert all(abs(offset[0] - 1) < 0.2 for offset in red[0].get_offsets())
     plt.close("all")
+
+
+def test_categorical_hue_order_kwarg_is_preserved():
+    """A caller-supplied hue_order must not collide with the explicit order."""
+    df = pd.DataFrame({"cat": ["a", "a", "b", "b"], "num": [1.0, 2.0, 3.0, 4.0]})
+    ax = plot_features_interaction(df, "cat", "num", hue_order=["b", "a"])
+    assert [tick.get_text() for tick in ax.get_xticklabels()] == ["a", "b"]
+    plt.close("all")
