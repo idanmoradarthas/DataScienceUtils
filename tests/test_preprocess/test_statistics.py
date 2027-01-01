@@ -284,3 +284,16 @@ def test_compute_mutual_information_datetime_feature_raises():
     )
     with pytest.raises(TypeError, match="Unsupported feature types for mutual information.*'when'"):
         compute_mutual_information(df, ["when", "x"], "target", random_state=42)
+
+
+def test_compute_mutual_information_timedelta_feature_raises():
+    """Regression: timedelta is a np.number subtype but must still be rejected."""
+    df = pd.DataFrame(
+        {
+            "delta": pd.to_timedelta([1, 2, 3, 4, 5, 6], unit="D"),
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "target": [0, 0, 0, 1, 1, 1],
+        }
+    )
+    with pytest.raises(TypeError, match="Unsupported feature types for mutual information.*'delta'"):
+        compute_mutual_information(df, ["delta", "x"], "target", random_state=42)

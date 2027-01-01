@@ -202,7 +202,7 @@ def compute_mutual_information(
 
     # Identify feature types for the features that will be processed
     df_processed = df[features_to_process].copy()
-    numerical_features = df_processed.select_dtypes(include=[np.number]).columns.tolist()
+    numerical_features = df_processed.select_dtypes(include=[np.number], exclude=[np.timedelta64]).columns.tolist()
     boolean_features = df_processed.select_dtypes(include=["bool", "boolean"]).columns.tolist()
     categorical_features = df_processed.select_dtypes(include=["object", "str", "category"]).columns.tolist()
 

@@ -24,10 +24,16 @@ def _copy_series_or_keep_top_10(series: pd.Series) -> pd.Series:
         try:
             sorted(set(collapsed.unique()))
         except TypeError:
-            try:
-                kept = sorted(top10.tolist())
-            except TypeError:
-                kept = top10.tolist()
+            collapsed_values = [value for value in series.unique() if value not in top10 and not pd.isna(value)]
+            if isinstance(series.dtype, pd.CategoricalDtype) and len(collapsed_values) == 1:
+                # One collapsed value: keep the declared category order the
+                # one-to-one map preserved, with "Other values" last.
+                kept = [category for category in series.cat.categories if category in top10]
+            else:
+                try:
+                    kept = sorted(top10.tolist())
+                except TypeError:
+                    kept = top10.tolist()
             categories = kept if "Other values" in kept else kept + ["Other values"]
             return collapsed.astype(pd.CategoricalDtype(categories=categories, ordered=True))
         return collapsed

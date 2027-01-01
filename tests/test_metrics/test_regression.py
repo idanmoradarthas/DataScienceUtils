@@ -222,3 +222,9 @@ def test_plot_rec_curve_non_finite_regressor_listed_first():
     predictions = {"bad": np.array([np.nan, 1.0]), "good": np.array([1.0, 1.0])}
     with pytest.raises(ValueError, match="bad.*non-finite"):
         plot_rec_curve_with_annotations(y_true, predictions)
+
+
+def test_regression_auc_score_non_finite_predictions():
+    """Non-finite predictions must not yield a silently unnormalized score."""
+    with pytest.raises(ValueError, match="finite"):
+        regression_auc_score(np.array([0.0, 0.0]), np.array([np.nan, 1.0]))

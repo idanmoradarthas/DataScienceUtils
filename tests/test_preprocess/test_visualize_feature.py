@@ -210,3 +210,15 @@ def test_visualize_feature_mixed_types_more_than_10_values():
         "Other values",
     ]
     assert [int(patch.get_height()) for patch in ax.patches] == [3] * 8 + [1, 1, 3]
+
+
+def test_visualize_feature_categorical_order_one_collapsed_value():
+    """One collapsed categorical value keeps the declared category order."""
+    categories = list(range(20, 9, -1))
+    values = [category for index, category in enumerate(categories) for _ in range(20 - index)]
+    series = pd.Series(pd.Categorical(values, categories=categories), name="cats")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(c) for c in range(20, 10, -1)] + [
+        "Other values"
+    ]
+    assert [int(patch.get_height()) for patch in ax.patches] == list(range(20, 10, -1)) + [10]
