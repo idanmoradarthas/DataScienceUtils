@@ -194,3 +194,19 @@ def test_visualize_feature_int_more_than_10_values():
     ax = visualize_feature(series)
     assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(10)] + ["Other values"]
     assert [int(patch.get_height()) for patch in ax.patches] == [2] * 10 + [10]
+
+
+def test_visualize_feature_mixed_types_more_than_10_values():
+    """Regression: top-10 values that cannot be sorted together must not crash.
+
+    Mixed int/str values make even the kept top 10 mutually incomparable, so
+    they keep their frequency order with "Other values" last.
+    """
+    values = [i for i in range(8) for _ in range(3)] + ["a", "b", "c", "d", "e"]
+    ax = visualize_feature(pd.Series(values, name="mixed"))
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(8)] + [
+        "a",
+        "b",
+        "Other values",
+    ]
+    assert [int(patch.get_height()) for patch in ax.patches] == [3] * 8 + [1, 1, 3]
