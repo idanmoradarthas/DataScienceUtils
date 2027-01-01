@@ -192,3 +192,14 @@ def test_plot_rec_curve_auc_score_calc_failure(mocker):
     predictions = {"Model A": np.array([1.5, 2.5, 3.5])}
     with pytest.raises(ValueError, match="Error calculating AUC score for regressor Model A:"):
         plot_rec_curve_with_annotations(y_true, predictions)
+
+
+def test_plot_rec_curve_keeps_local_sampling_resolution():
+    """A steady model reaches accuracy 1 at its own tolerance, not the common max."""
+    y_true = np.array([0.0, 0.0])
+    predictions = {"steady": np.array([1.0, 1.0]), "spiky": np.array([0.0, 10000.0])}
+    fig = plot_rec_curve_with_annotations(y_true, predictions)
+    steady = next(trace for trace in fig.data if trace.name.startswith("steady"))
+    assert steady.x.max() == 10000.0
+    reached = steady.x[np.asarray(steady.y) >= 1.0]
+    assert reached.min() == pytest.approx(1.0, abs=0.01)

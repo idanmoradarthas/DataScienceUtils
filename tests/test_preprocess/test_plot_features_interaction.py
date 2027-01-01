@@ -472,3 +472,20 @@ def test_plot_features_interaction_categorical_dtype_with_nan(feature_1, feature
     assert "Missing" in labels
     # The caller's categorical must not gain a "Missing" category.
     assert df["cat"].cat.categories.tolist() == ["a", "b"]
+
+
+def test_categorical_rug_markers_follow_category_order():
+    """Rug markers use the declared category order, not row encounter order."""
+    df = pd.DataFrame(
+        {
+            "cat": pd.Categorical(["b", "b", "a", "a", None, None, "b"], categories=["a", "b"]),
+            "num": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, np.nan],
+        }
+    )
+    ax = plot_features_interaction(df, "cat", "num")
+    labels = [tick.get_text() for tick in ax.get_xticklabels()]
+    red = [c for c in ax.collections if len(c.get_offsets()) and str(c.get_facecolor()[0][:3]) == "[1. 0. 0.]"]
+    assert labels[:2] == ["a", "b"]
+    assert red
+    assert all(abs(offset[0] - 1) < 0.2 for offset in red[0].get_offsets())
+    plt.close("all")

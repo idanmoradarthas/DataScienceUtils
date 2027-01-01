@@ -38,9 +38,6 @@ def plot_loss_vs_cluster_number(
     :return: The Axes object with the plot drawn onto it.
     :raises ValueError: If k_min > k_max. Errors from KMeans or `distance_function` propagate unchanged.
     """
-    if ax is None:
-        _, ax = plt.subplots()
-
     if k_min > k_max:
         raise ValueError("k_min must be less than or equal to k_max.")
 
@@ -62,6 +59,8 @@ def plot_loss_vs_cluster_number(
         )
         result.append({"k": k, "magnitude": magnitude["distance"].sum()})
 
+    if ax is None:
+        _, ax = plt.subplots()
     pd.DataFrame(result).plot("k", "magnitude", kind="scatter", ax=ax, **kwargs)
     ax.set_xticks(range(max(0, k_min - 1), k_max + 2))
     ax.tick_params(axis="x", labelrotation=0)

@@ -176,9 +176,12 @@ def plot_rec_curve_with_annotations(
 
     for regressor_name, y_pred in predictions.items():
         try:
-            error_tolerances, accuracies = _calculate_rec_curve(
-                y_true, y_pred, sample_weight, max_error=common_max_error
-            )
+            # Keep each model's local sampling grid so a model with small
+            # errors keeps its resolution, then extend to the common endpoint.
+            error_tolerances, accuracies = _calculate_rec_curve(y_true, y_pred, sample_weight)
+            if error_tolerances[-1] < common_max_error:
+                error_tolerances = np.append(error_tolerances, common_max_error)
+                accuracies = np.append(accuracies, accuracies[-1])
         except ValueError as e:
             raise ValueError(f"Error calculating REC curve for regressor {regressor_name}: {str(e)}")
 

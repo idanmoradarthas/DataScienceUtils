@@ -463,3 +463,13 @@ def test_plot_silhouette_score_vs_cluster_number_k_not_smaller_than_number_of_sa
     X, _ = blobs_data
     with pytest.raises(ValueError, match="k_range values must be smaller than the number of samples."):
         plot_silhouette_score_vs_cluster_number(X, k_range)
+
+
+def test_loss_vs_cluster_number_failure_creates_no_figure(iris_data):
+    """A failing distance function must not leave an empty figure open."""
+    iris_x, _, _ = iris_data
+    plt.close("all")
+    before = plt.get_fignums()
+    with pytest.raises(RuntimeError, match="boom"):
+        plot_loss_vs_cluster_number(iris_x.values, 2, 3, lambda a, b: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert plt.get_fignums() == before

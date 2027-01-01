@@ -292,8 +292,25 @@ def _plot_categorical_vs_numeric(
 
     # Create main violin plot (only with non-NA numeric values)
     df_plot_complete = df_plot.dropna(subset=[numeric_feature])
+    # One explicit category order for the violin and the rug markers below,
+    # so markers cannot land under the wrong category.
+    order = kwargs.pop("order", None)
+    if order is None:
+        series = df_plot_complete[categorical_feature]
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            present = set(series.unique())
+            order = [cat for cat in series.cat.categories if cat in present]
+        else:
+            order = list(series.unique())
     sns.violinplot(
-        x=categorical_feature, y=numeric_feature, hue=categorical_feature, data=df_plot_complete, ax=ax, **kwargs
+        x=categorical_feature,
+        y=numeric_feature,
+        hue=categorical_feature,
+        data=df_plot_complete,
+        ax=ax,
+        order=order,
+        hue_order=order,
+        **kwargs,
     )
 
     # If remove_na is False, add rug plots for missing numeric values
@@ -304,8 +321,7 @@ def _plot_categorical_vs_numeric(
             y_min = ax.get_ylim()[0]
 
             # Get unique categories and their x-axis positions
-            categories = df_plot_complete[categorical_feature].unique()
-            cat_to_pos = {cat: i for i, cat in enumerate(categories)}
+            cat_to_pos = {cat: i for i, cat in enumerate(order)}
 
             # Plot rug marks for each category that has missing numeric values
             for cat in missing_numeric[categorical_feature].unique():
