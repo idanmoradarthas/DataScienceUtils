@@ -204,3 +204,22 @@ def test_generate_error_analysis_report_no_inplace_deprecation_warning():
         report = generate_error_analysis_report(X, y_true, y_pred)
 
     assert not report.empty
+
+
+def test_generate_error_analysis_report_missing_values_form_their_own_group():
+    """NaN/None values are reported as a group instead of being deleted."""
+    X = pd.DataFrame({"cat": ["A", None, None], "num": [1.0, np.nan, np.nan]})
+    y_true = np.array([0, 0, 0])
+    y_pred = np.array([0, 1, 1])
+
+    report = generate_error_analysis_report(X, y_true, y_pred)
+
+    for feature in ["cat", "num"]:
+        feature_report = report[report["feature"] == feature]
+        # All 3 samples are accounted for, including the 2 missing values.
+        assert feature_report["count"].sum() == 3
+        missing = feature_report[feature_report["group"].isna()]
+        assert len(missing) == 1
+        assert missing.iloc[0]["count"] == 2
+        assert missing.iloc[0]["error_count"] == 2
+        assert missing.iloc[0]["error_rate"] == 1.0

@@ -271,3 +271,16 @@ def test_compute_mutual_information_all_features_fully_missing():
         }
     )
     pd.testing.assert_frame_equal(mi_scores, expected_df)
+
+
+def test_compute_mutual_information_datetime_feature_raises():
+    """Regression: a datetime feature must not be silently dropped from the result."""
+    df = pd.DataFrame(
+        {
+            "when": pd.date_range("2024-01-01", periods=6),
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "target": [0, 0, 0, 1, 1, 1],
+        }
+    )
+    with pytest.raises(TypeError, match="Unsupported feature types for mutual information.*'when'"):
+        compute_mutual_information(df, ["when", "x"], "target", random_state=42)

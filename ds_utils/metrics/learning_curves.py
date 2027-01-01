@@ -57,7 +57,9 @@ def plot_metric_growth_per_labeled_instances(
     :param pre_dispatch: int or string, optional. Controls the number of jobs that get dispatched during parallel
                          execution.
     :param ax: matplotlib Axes object, optional. The axes to plot on.
-    :param kwargs: additional keyword arguments to be passed to the plot function.
+    :param kwargs: additional keyword arguments to be passed to ``Axes.plot``
+                   (for example ``linewidth`` or ``marker``). They are not passed
+                   to the legend.
     :return: The Axes object with the plot drawn onto it.
 
     :raises ValueError: If both n_samples and quantiles are None.
@@ -93,7 +95,9 @@ def plot_metric_growth_per_labeled_instances(
     for classifier_name, scores in classifiers_dict_results.items():
         ax.plot(n_samples, scores, label=classifier_name, **kwargs)
 
-    ax.legend(loc="lower right", **kwargs)
+    # kwargs belong to Axes.plot above; forwarding them here crashes the legend
+    # on plot-only arguments such as marker/linestyle.
+    ax.legend(loc="lower right")
     ax.set_xlabel("Number of training samples")
     ax.set_ylabel("Metric score")
 

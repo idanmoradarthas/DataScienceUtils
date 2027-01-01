@@ -69,6 +69,33 @@ def test_regression_auc_score_with_sample_weights():
     assert auc_weighted != auc_unweighted
 
 
+def test_regression_auc_score_common_normalization_max_error_ranks_models():
+    """A common normalization denominator must not reward one huge error.
+
+    "Steady" always errs by 1; "spiky" is perfect once and errs by 10 once
+    (mean absolute error 5). Normalizing each by its own maximum error ranks
+    spiky better; with a common denominator steady correctly wins.
+    """
+    y_true = np.array([0.0, 0.0])
+    steady = np.array([1.0, 1.0])
+    spiky = np.array([0.0, 10.0])
+
+    steady_aoc = regression_auc_score(y_true, steady, normalization_max_error=10.0)
+    spiky_aoc = regression_auc_score(y_true, spiky, normalization_max_error=10.0)
+
+    assert steady_aoc == pytest.approx(0.1, abs=0.01)
+    assert spiky_aoc == pytest.approx(0.5, abs=0.01)
+    assert steady_aoc < spiky_aoc
+
+
+def test_regression_auc_score_normalization_max_error_too_small():
+    """A normalization denominator below the model's own max error is rejected."""
+    y_true = np.array([0.0, 0.0])
+    y_pred = np.array([0.0, 10.0])
+    with pytest.raises(ValueError, match="normalization_max_error"):
+        regression_auc_score(y_true, y_pred, normalization_max_error=5.0)
+
+
 def test_regression_auc_score_worse_model_has_higher_aoc():
     """Test that a worse model produces a higher AOC."""
     y_true = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
@@ -112,6 +139,25 @@ def test_plot_rec_curve_existing_figure(request):
     fig = plot_rec_curve_with_annotations(y_true, predictions, fig=fig)
 
     return save_plotly_figure_and_return_matplot(fig, RESULT_DIR / f"{request.node.name}.png")
+
+
+def test_plot_rec_curve_normalized_aoc_uses_common_max_error():
+    """Legend AOC values share one denominator, so the ranking cannot flip.
+
+    Steady (errors [1, 1]) must beat spiky (errors [0, 10]) even though
+    per-model normalization would give steady ~1.0 and spiky ~0.5.
+    """
+    y_true = np.array([0.0, 0.0])
+    predictions = {"steady": np.array([1.0, 1.0]), "spiky": np.array([0.0, 10.0])}
+
+    fig = plot_rec_curve_with_annotations(y_true, predictions)
+
+    aoc_by_name = {trace.name.split(" (AOC")[0]: float(trace.name.split("= ")[1].rstrip(")")) for trace in fig.data}
+    assert aoc_by_name["steady"] == pytest.approx(0.1, abs=0.01)
+    assert aoc_by_name["spiky"] == pytest.approx(0.5, abs=0.01)
+    assert aoc_by_name["steady"] < aoc_by_name["spiky"]
+    # Both curves are drawn to the same (common) error tolerance.
+    assert [trace.x.max() for trace in fig.data] == [10.0, 10.0]
 
 
 def test_plot_rec_curve_shape_mismatch():

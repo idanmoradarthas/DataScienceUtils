@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from matplotlib import pyplot as plt
+import pandas as pd
 import pytest
 
 from ds_utils.preprocess.visualization import plot_correlation_dendrogram
@@ -24,3 +25,12 @@ def test_plot_correlation_dendrogram(data_1m, use_existing_ax):
         plot_correlation_dendrogram(corr)
 
     return plt.gcf()
+
+
+def test_plot_correlation_dendrogram_kwargs_forwarded_to_dendrogram():
+    """Regression: kwargs go to scipy's dendrogram, not to Axes.set."""
+    corr = pd.DataFrame(
+        [[1.0, 0.5, 0.1], [0.5, 1.0, 0.2], [0.1, 0.2, 1.0]], index=["a", "b", "c"], columns=["a", "b", "c"]
+    )
+    ax = plot_correlation_dendrogram(corr, color_threshold=0.5, leaf_font_size=12)
+    assert [label.get_fontsize() for label in ax.get_yticklabels()] == [12.0, 12.0, 12.0]

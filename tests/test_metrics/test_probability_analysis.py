@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from matplotlib import pyplot as plt
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -60,3 +61,20 @@ def test_visualize_accuracy_grouped_by_probability_exists_ax():
     figure = plt.gcf()
     figure.set_size_inches(10, 8)
     return figure
+
+
+def test_visualize_accuracy_grouped_by_probability_zero_probability_is_counted():
+    """A probability of exactly 0 belongs to the first bin, not dropped as NaN."""
+    ax = visualize_accuracy_grouped_by_probability(
+        np.array([0, 0, 1]),
+        1,
+        np.array([0.0, 0.05, 0.95]),
+        display_breakdown=True,
+    )
+
+    heights = [[patch.get_height() for patch in container] for container in ax.containers]
+    # Correct: the 0.0 and 0.05 samples in the first bin, the 0.95 sample in the last.
+    assert heights[0][0] == 2
+    assert heights[0][-1] == 1
+    # Every sample is counted exactly once across all bins.
+    assert sum(sum(container_heights) for container_heights in heights) == 3

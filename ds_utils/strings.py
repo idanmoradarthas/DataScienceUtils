@@ -1,7 +1,8 @@
 """String manipulation utilities for data science tasks."""
 
-import re
+import unicodedata
 from collections import Counter
+from numbers import Integral
 from typing import List, Tuple, Optional, Callable, Union
 
 import pandas as pd
@@ -10,10 +11,14 @@ from sklearn.preprocessing import MultiLabelBinarizer
 
 
 def _tokenize(text_tags: str) -> List[str]:
-    tags = text_tags.split(",")
-    tags = [re.sub(r"[^a-zA-Z0-9_$-]", "", x) for x in tags]
-    tags = [x.strip() for x in tags]
-    tags = [x for x in tags if x]  # More concise than checking length
+    # Keep Unicode letters, marks, and numbers (so non-Latin tags such as Hebrew
+    # survive, including combining marks) plus the punctuation that distinguishes
+    # tags such as "C++" from "C#"; drop every other character.
+    tags = []
+    for raw_tag in text_tags.split(","):
+        tag = "".join(char for char in raw_tag.strip() if char in "_$-+#" or unicodedata.category(char)[0] in "LMN")
+        if tag:
+            tags.append(tag)
     return tags
 
 
@@ -63,7 +68,8 @@ def append_tags_to_frame(
     Supported Input Types for the Tags Column:
 
     - str: Comma-separated tags. The default tokenizer splits by comma, trims whitespace, and removes
-      non-alphanumeric characters (except "_", "$", "-"). Empty strings are treated as having no tags.
+      characters that are not Unicode letters, marks, or numbers (except "_", "$", "-", "+", "#", so
+      non-Latin tags are kept and "C++" stays distinct from "C#"). Empty strings are treated as having no tags.
     - List[str]: A pre-tokenized list of tags. Empty lists are treated as having no tags.
     - NaN/None: Handled as empty.
 
@@ -77,7 +83,8 @@ def append_tags_to_frame(
     `min_df` Behavior:
 
     - This parameter filters out tags that are not frequent enough in the training data.
-    - If `int`: The absolute minimum number of rows a tag must appear in to be included.
+    - If `int` (including NumPy integers such as `np.int64`): The absolute minimum number of rows a tag
+      must appear in to be included.
     - If `float` (between 0.0 and 1.0): The minimum fraction of rows a tag must appear in.
     - This filtering is applied *before* the final vocabulary is selected and binarized.
 
@@ -117,8 +124,9 @@ def append_tags_to_frame(
     # Calculate document frequency
     doc_freq = Counter(tag for tags_list in train_tags for tag in set(tags_list))
 
-    # Filter by min_df
-    if isinstance(min_df, int):
+    # Filter by min_df. Integral (not just int) so np.int64 counts as an absolute
+    # count instead of falling through to the fraction branch.
+    if isinstance(min_df, Integral):
         tags_to_keep = {tag for tag, freq in doc_freq.items() if freq >= min_df}
     else:  # float
         min_doc_count = min_df * len(X_train)

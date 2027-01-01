@@ -146,6 +146,10 @@ def compute_mutual_information(
     Any feature column that contains only null (NaN) values will be ignored and assigned a mutual
     information score of 0. A `UserWarning` will be issued listing any such columns.
 
+    Features of any other dtype (e.g. datetime or timedelta) are not supported and raise a
+    `TypeError` instead of being silently dropped; convert them to a numerical or categorical
+    representation first (e.g. epoch seconds, or calendar parts such as month or weekday).
+
     Mutual information measures the mutual dependence between two variables - higher scores indicate
     stronger relationships between the feature and the target label.
 
@@ -166,6 +170,7 @@ def compute_mutual_information(
 
     :raises KeyError: If any feature or label_col is not found in DataFrame
     :raises ValueError: If features list is empty or label_col contains non-finite values
+    :raises TypeError: If a feature has an unsupported dtype (e.g. datetime or timedelta)
     :warns UserWarning: If one or more feature columns contain only null values.
     """
     # Input validation
@@ -200,6 +205,18 @@ def compute_mutual_information(
     numerical_features = df_processed.select_dtypes(include=[np.number]).columns.tolist()
     boolean_features = df_processed.select_dtypes(include=["bool", "boolean"]).columns.tolist()
     categorical_features = df_processed.select_dtypes(include=["object", "str", "category"]).columns.tolist()
+
+    # Anything else (datetime, timedelta, ...) would fall through the column
+    # transformer and be silently dropped from the result; refuse loudly.
+    supported_features = set(numerical_features + boolean_features + categorical_features)
+    unsupported_features = [f for f in features_to_process if f not in supported_features]
+    if unsupported_features:
+        unsupported = {f: str(df_processed[f].dtype) for f in unsupported_features}
+        raise TypeError(
+            f"Unsupported feature types for mutual information: {unsupported}. "
+            "Convert them to numerical or categorical features first "
+            "(e.g. epoch seconds, or calendar parts such as month or weekday)."
+        )
 
     # SimpleImputer does not support boolean dtype, so convert to object
     for col in boolean_features:

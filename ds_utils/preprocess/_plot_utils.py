@@ -14,7 +14,23 @@ def _copy_series_or_keep_top_10(series: pd.Series) -> pd.Series:
 
     if len(series.unique()) > 10:
         top10 = series.value_counts().nlargest(10).index
-        return series.map(lambda x: x if x in top10 else "Other values")
+        collapsed = series.map(lambda x: x if x in top10 else "Other values")
+        # The collapsed series mixes the original values (e.g. ints) with the
+        # "Other values" label, so sorting its index would compare int < str
+        # and crash. Only then return an ordered categorical instead, so
+        # sort_index follows the category order (kept values sorted, "Other
+        # values" last). Mutually comparable values (e.g. strings) keep the
+        # plain series and its existing ordering everywhere.
+        try:
+            sorted(set(collapsed.unique()))
+        except TypeError:
+            try:
+                kept = sorted(top10.tolist())
+            except TypeError:
+                kept = top10.tolist()
+            categories = kept if "Other values" in kept else kept + ["Other values"]
+            return collapsed.astype(pd.CategoricalDtype(categories=categories, ordered=True))
+        return collapsed
     return series
 
 

@@ -175,3 +175,22 @@ def test_visualize_feature_object_null_values(loan_data):
     visualize_feature(series, remove_na=False)
     plt.gcf().set_size_inches(8, 7)
     return plt.gcf()
+
+
+def test_visualize_feature_datetime_iso_year_not_calendar_year():
+    """Regression: ISO week must be paired with the ISO year, not the calendar year.
+
+    2019-12-30 is ISO 2020-W01 and 2019-01-01 is ISO 2019-W01; pairing the ISO
+    week with the calendar year merged both into a single 2019-W01 row.
+    """
+    series = pd.Series(pd.to_datetime(["2019-01-01", "2019-12-30"]), name="dates")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_yticklabels()] == ["2019-W01", "2020-W01"]
+
+
+def test_visualize_feature_int_more_than_10_values():
+    """Regression: int series collapsed to top 10 + "Other values" must not crash on sorting."""
+    series = pd.Series(list(range(15)) * 2, name="ints")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(10)] + ["Other values"]
+    assert [int(patch.get_height()) for patch in ax.patches] == [2] * 10 + [10]

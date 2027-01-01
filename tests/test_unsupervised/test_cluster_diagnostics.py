@@ -180,3 +180,43 @@ def test_cluster_magnitude_unoccupied_centers():
     heights = [patch.get_height() for patch in ax.patches]
     assert heights == [2.0, 0.0]
     plt.close(fig)
+
+
+def _other_axes_with_rotated_labels(fig):
+    """Make the second Axes current with 45-degree tick labels, so stray global tick changes show."""
+    ax, other = fig.axes
+    plt.sca(other)
+    other.set_xticks([0, 1])
+    other.set_xticklabels(["x", "y"])
+    for label in other.get_xticklabels():
+        label.set_rotation(45)
+    return ax, other
+
+
+def test_cluster_cardinality_xtick_rotation_on_passed_ax_not_current():
+    """Regression: tick rotation is set on the passed Axes, not on the current Axes."""
+    fig, _ = plt.subplots(1, 2)
+    ax, other = _other_axes_with_rotated_labels(fig)
+
+    plot_cluster_cardinality(np.array([0, 0, 1]), ax=ax)
+    fig.canvas.draw()
+
+    assert [label.get_rotation() for label in ax.get_xticklabels()] == [0.0, 0.0]
+    assert [label.get_rotation() for label in other.get_xticklabels()] == [45.0, 45.0]
+    plt.close(fig)
+
+
+def test_cluster_magnitude_xtick_rotation_on_passed_ax_not_current():
+    """Regression: tick rotation is set on the passed Axes, not on the current Axes."""
+    fig, _ = plt.subplots(1, 2)
+    ax, other = _other_axes_with_rotated_labels(fig)
+    X = np.array([[0.0], [2.0], [10.0]])
+    labels = np.array([0, 0, 1])
+    centers = np.array([[0.0], [10.0]])
+
+    plot_cluster_magnitude(X, labels, centers, lambda a, b: float(abs(a[0] - b[0])), ax=ax)
+    fig.canvas.draw()
+
+    assert [label.get_rotation() for label in ax.get_xticklabels()] == [0.0, 0.0]
+    assert [label.get_rotation() for label in other.get_xticklabels()] == [45.0, 45.0]
+    plt.close(fig)

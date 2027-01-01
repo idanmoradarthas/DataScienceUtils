@@ -25,7 +25,9 @@ def generate_error_analysis_report(
 
     The report groups predictions by feature values and computes error metrics per group.
     For numerical features, values are binned into equal-width bins. For categorical
-    features, raw values are used as groups.
+    features, raw values are used as groups. Missing values (``NaN``/``None``) form
+    their own group (``group`` is ``NaN``) instead of being dropped, so the counts
+    for a feature add up to the number of samples.
 
     :param X: Feature DataFrame.
     :param y_true: True labels.
@@ -79,8 +81,10 @@ def generate_error_analysis_report(
         else:
             groups = col_series
 
+        # dropna=False keeps missing values as their own group instead of
+        # silently deleting those samples from the report.
         report = (
-            internal_df.groupby(groups, observed=True)
+            internal_df.groupby(groups, observed=True, dropna=False)
             .agg(count=("__is_error__", "size"), error_count=("__is_error__", "sum"))
             .reset_index()
         )

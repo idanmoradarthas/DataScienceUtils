@@ -450,3 +450,25 @@ def test_plot_features_interaction_datetime_datetime_disjoint_single_value(daily
 
     plt.gcf().set_size_inches(12, 6)
     return plt.gcf()
+
+
+@pytest.mark.parametrize(
+    ("feature_1", "feature_2"),
+    [("cat", "other"), ("cat", "num"), ("cat", "when")],
+    ids=["cat_cat", "cat_num", "cat_datetime"],
+)
+def test_plot_features_interaction_categorical_dtype_with_nan(feature_1, feature_2):
+    """Regression: categorical-dtype feature with NaN gets a "Missing" category instead of crashing."""
+    df = pd.DataFrame(
+        {
+            "cat": pd.Categorical(["a", None, "b", "a", None, "b"]),
+            "other": ["u", "v", "u", "v", "u", "v"],
+            "num": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "when": pd.date_range("2024-01-01", periods=6),
+        }
+    )
+    ax = plot_features_interaction(df, feature_1, feature_2)
+    labels = [label.get_text() for label in ax.get_xticklabels()] + [label.get_text() for label in ax.get_yticklabels()]
+    assert "Missing" in labels
+    # The caller's categorical must not gain a "Missing" category.
+    assert df["cat"].cat.categories.tolist() == ["a", "b"]
