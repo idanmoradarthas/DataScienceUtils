@@ -397,6 +397,30 @@ def test_after_a_forced_kill_only_the_server_logs_are_uploaded(tmp_path: Path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_a_forged_marker_with_pipes_and_links_does_not_stall_or_misdirect_the_log_step(tmp_path: Path):
+    """The agent can create the marker too: the copy of the logs must still not wait on a pipe or follow a link."""
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "temp" / "ollama-server.log").write_text("runner started\n", encoding="utf-8")
+    (tmp_path / "temp" / "pull.log").write_text("pulled\n", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("untouched\n", encoding="utf-8")
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    (folder / "linkedin.md").write_text("The post.\n", encoding="utf-8")
+    os.mkfifo(folder / "ollama-server.log")
+    (folder / "pull.log").symlink_to(tmp_path / "outside.txt")
+    _finished(tmp_path)
+    assert _run_step("Stop the agent", tmp_path).returncode == 0
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["linkedin.md", "ollama-server.log", "pull.log"]
+    assert (folder / "pull.log").read_text(encoding="utf-8") == "pulled\n"
+    assert (tmp_path / "outside.txt").read_text(encoding="utf-8") == "untouched\n"
+    (tmp_path / "temp" / "ollama-server.log").unlink()
+    os.mkfifo(tmp_path / "temp" / "ollama-server.log")  # the source of the copy can be replaced as well
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
 def test_a_link_in_the_place_of_the_folder_is_removed_and_never_followed(tmp_path: Path):
     """``post-out`` itself can be made a link, and an upload would follow it."""
     assert _run_step("Stop the agent", tmp_path).returncode == 0  # nothing was written yet

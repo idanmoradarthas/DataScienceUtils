@@ -295,7 +295,8 @@ jobs:
 
       # The script writes post-out only after the sessions, and then creates the marker. Without the marker (it was killed
       # outright, or stopped before that) whatever is in the folder came from the agent. So before a step writes into it:
-      # stop what an agent left running, and discard a folder the script did not finish.
+      # stop what an agent left running, and discard a folder the script did not finish. The agent runs as the same user
+      # and can create the marker itself, so links and named pipes, which a copy would follow or wait on, go either way.
       - name: Stop the agent and discard an unfinished folder
         id: cleared
         if: always() && inputs.arm == 'pi'
@@ -307,12 +308,17 @@ jobs:
             fi
           done
           if [ ! -f "$RUNNER_TEMP/posts-rebuilt" ]; then rm -rf -- post-out; fi
+          if [ -L post-out ] || [ ! -d post-out ]; then rm -f -- post-out; fi
+          if [ -d post-out ]; then find post-out ! -type f ! -type d -delete; fi
 
       - name: Show what the Ollama server reported
         if: always()
         run: |
           mkdir -p post-out
-          cp "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log" post-out/ 2>/dev/null || true
+          for log in "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log"; do
+            # Only a regular file: a named pipe under its name would never be copied to its end.
+            if [ -f "$log" ]; then cp "$log" post-out/ || true; fi
+          done
           if [ -f post-out/ollama-server.log ]; then
             # A line of the log that starts with :: would run as a workflow command (and ##[ is an older marker of the log
             # viewer), so they are shown as : : and # #[ instead. The runner also ends a line at a bare CR: split there first.

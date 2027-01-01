@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -410,6 +411,47 @@ def test_the_token_is_removed_from_everything_the_script_writes(tmp_path: Path, 
     for path in out.iterdir():
         assert leak not in path.read_text(encoding="utf-8"), path.name
     assert "The token is ***." in (out / "linkedin.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_pipes_left_by_the_agent_do_not_stall_the_run(tmp_path: Path, pack: str):
+    """A pipe in the place of a transcript or of the marker would be waited on until the job's time limit."""
+    rebuilt = tmp_path / "posts-rebuilt"
+
+    class Piping(Agent):
+        def __call__(self, command, env, cwd, timeout, stdout_path, stderr_path):
+            code = super().__call__(command, env, cwd, timeout, stdout_path, stderr_path)
+            if len(self.commands) == 1:  # the first session only
+                for path in (stdout_path, stderr_path):
+                    path.unlink()
+                    os.mkfifo(path)
+                os.mkfifo(rebuilt)
+            return code
+
+    result: list[tuple[int, Path]] = []
+    with _server() as server:
+        agent = Piping(_good_events(pack))
+        run = functools.partial(_run, tmp_path, pack, server, agent, "--rebuilt-file", str(rebuilt))
+        worker = threading.Thread(target=lambda: result.append(run()), daemon=True)  # a stalled run never returns
+        worker.start()
+        worker.join(30)
+    assert result, "the run waits on a pipe"
+    code, out = result[0]
+    assert code == 1
+    assert rebuilt.is_file()
+    assert not (out / f"{pp.PLATFORMS[0]}.md").exists()
+    assert (out / f"{pp.PLATFORMS[1]}.md").is_file()  # the next session and the report still happen
+    assert "without a post" in _report(out)["posts"][pp.PLATFORMS[0]]["error"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_only_a_regular_file_of_the_agent_is_read(tmp_path: Path):
+    """A link is not followed and a folder is not an error: all of them count as no output."""
+    (tmp_path / "file").write_text("text", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "file")
+    (tmp_path / "folder").mkdir()
+    assert pi._read_redacted(tmp_path / "file") == "text"
+    assert [pi._read_redacted(tmp_path / name) for name in ("link", "folder", "missing")] == ["", "", ""]
 
 
 def test_the_token_is_removed_also_when_it_shows_only_after_the_events_are_read(tmp_path: Path, pack: str, capsys):

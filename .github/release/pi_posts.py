@@ -255,8 +255,13 @@ def _events_without_deltas(text: str) -> str:
 
 
 def _read_redacted(path: Path) -> str:
-    """Return the text of an output file of the agent without the token, or an empty string when there is none."""
-    return redact(path.read_text(encoding="utf-8", errors="replace")) if path.exists() else ""
+    """Return the text of an output file of the agent without the token, or an empty string when there is none.
+
+    Only a regular file is read: the agent can put a named pipe in its place, which would never be read to its end.
+    """
+    if path.is_symlink() or not path.is_file():
+        return ""
+    return redact(path.read_text(encoding="utf-8", errors="replace"))
 
 
 def _redact_escaped(events: str) -> str:
@@ -440,6 +445,7 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
     finally:  # also when the run is interrupted
         _write_files(args.out_dir, kept)
         if args.rebuilt_file:
+            args.rebuilt_file.unlink(missing_ok=True)  # writing into a named pipe the agent left would not end
             args.rebuilt_file.write_text("", encoding="utf-8")  # only now is nothing in the folder the agent's
 
     for platform in platforms:
