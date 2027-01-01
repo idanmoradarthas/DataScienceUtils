@@ -75,6 +75,8 @@ class FakeOllama:
         self.capabilities = list(capabilities)
         self.trained_context = trained_context
         self.requests: list[dict[str, Any]] = []
+        self.created: list[dict[str, Any]] = []
+        self.create_status = "success"
         self.last_num_ctx = 0
         self.max_window: int | None = None
         outer = self
@@ -114,6 +116,9 @@ class FakeOllama:
                             "model_info": {"fake.context_length": outer.trained_context},
                         },
                     )
+                elif self.path == "/api/create":
+                    outer.created.append(payload)
+                    self._send(200, {"status": outer.create_status})
                 elif self.path == "/api/chat":
                     outer.requests.append(payload)
                     outer.last_num_ctx = int((payload.get("options") or {}).get("num_ctx") or 0)

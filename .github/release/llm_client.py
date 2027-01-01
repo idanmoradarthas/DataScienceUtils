@@ -247,6 +247,21 @@ class OllamaClient:
                 return int(value) if isinstance(value, int) else None
         return None
 
+    def create(
+        self, name: str, *, parameters: dict[str, Any] | None = None, renderer: str = "", parser: str = ""
+    ) -> None:
+        """Create the model ``name`` from this one, with other parameters or another built-in renderer and parser.
+
+        No weights are copied: the new model points at the same files.
+        """
+        payload: dict[str, Any] = {"model": name, "from": self.model, "stream": False}
+        for key, value in (("parameters", parameters), ("renderer", renderer), ("parser", parser)):
+            if value:
+                payload[key] = value
+        answer = self._request("/api/create", payload, timeout=600)
+        if not isinstance(answer, dict) or answer.get("status") != "success":
+            raise LLMError(f"The server could not create '{name}' from '{self.model}': {str(answer)[:300]}")
+
     def ensure_ready(self) -> None:
         """Raise :class:`LLMError` unless the server answers and has the model."""
         names = set(self.list_models())

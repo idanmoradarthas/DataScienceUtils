@@ -34,6 +34,12 @@ DEFAULT_MODEL = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
 DEFAULT_NUM_CTX = 16384
 DEFAULT_NUM_PREDICT = 1500
 FULL_WINDOW = 0.98
+# A model downloaded from Hugging Face is rendered with the chat template in its file, and Ollama can only tell such a
+# template to think or not. The template of Muse Glimmer 1.5 takes a thinking strength instead, so "off" does not reach
+# it and it thinks at its highest strength. Ollama's own renderer for the model passes the strength (the lowest for
+# "off").
+OLLAMA_RENDERERS = {"muse-glimmer-1.5": ("glimmer-1.5", "glimmer")}
+DERIVED_MODEL = "release-posts-model"
 # Server settings worth recording in the run report. Only these names are read, nothing else of the environment.
 OLLAMA_SERVER_SETTINGS = (
     "OLLAMA_NUM_PARALLEL",
@@ -103,6 +109,12 @@ def _fence_for(text: str) -> str:
     """Return a Markdown code fence that no run of backticks in ``text`` can close."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     return "`" * max(4, longest + 1)
+
+
+def builtin_renderer(model: str) -> tuple[str, str]:
+    """Return the Ollama renderer and parser that ``model`` needs in place of its own template, or two empty strings."""
+    lowered = model.lower()
+    return next((pair for family, pair in OLLAMA_RENDERERS.items() if family in lowered), ("", ""))
 
 
 def release_header(pack_text: str) -> tuple[str, str]:
@@ -279,8 +291,12 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.timeout,
     )
     started = time.monotonic()
+    renderer, renderer_parser = builtin_renderer(args.model)
     try:
         client.ensure_ready()
+        if renderer:
+            client.create(DERIVED_MODEL, renderer=renderer, parser=renderer_parser)
+            client.model = DERIVED_MODEL
     except LLMError as error:
         log(f"error: {error}")
         return 2
@@ -309,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         "release": {"tag": tag, "title": title},
         "options": client.options,
         "think": args.think,
+        "renderer": renderer or None,
         "server": server,
         "server_settings": {name: os.environ[name] for name in OLLAMA_SERVER_SETTINGS if name in os.environ},
         "cpu_count": os.cpu_count(),
@@ -329,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     peak = max((report.get("prompt_tokens", 0) for report in reports.values()), default=0)
     run_lines = [
-        f"model {args.model}, {usage.calls} model call(s), thinking {args.think}",
+        f"model {args.model}, {usage.calls} model call(s), thinking {args.think}"
+        + (f", rendered by Ollama's {renderer} renderer" if renderer else ""),
         f"context window {args.num_ctx} requested, loaded {server.get('loaded_context')}, trained "
         f"{server.get('trained_context')}; largest prompt {peak} tokens",
         f"{speed}; total {run_report['seconds']} s",

@@ -2,23 +2,31 @@
 
 The workflow cannot run in the tests (it needs a runner and a model), so these tests read its text. They protect what
 matters most: it is listed after the other release workflows, it can only be started by hand, it can only read, the
-token of the run reaches the one step that reads the release page and never the step that runs the model, user input
-never reaches a shell script as text, and every file and option it uses exists.
+token of the run reaches the step that reads the release page and never the step that runs the model in the plain arm
+(the agent of the pi arm gets it, to run ``gh release view``), user input never reaches a shell script as text, and
+every file and option it uses exists.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import textwrap
+import uuid
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "release-posts.yml"
 sys.path.insert(0, str(REPO_ROOT / ".github" / "release"))
 import generate_posts as gp  # noqa: E402
+import pi_posts as pi  # noqa: E402
 import post_context as pc  # noqa: E402
 import post_prompts as pp  # noqa: E402
 
@@ -134,17 +142,23 @@ def test_it_starts_only_by_hand_and_can_only_read():
     assert re.search(r"^concurrency:\n  group: release-posts\n  cancel-in-progress: false$", TEXT, re.MULTILINE)
 
 
-def test_the_token_reaches_only_the_step_that_reads_the_release_page():
-    """``GH_TOKEN`` is in the environment of one step; the steps that run Ollama and the model never have it."""
-    assert TEXT.count("github.token") == 1
-    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 1
+def test_the_token_reaches_only_the_steps_that_read_the_release_page():
+    """``GH_TOKEN`` is in the environment of the context step and of the pi agent, and of the check of its folder."""
+    assert TEXT.count("github.token") == 3
+    assert len(re.findall(r"^\s+GH_TOKEN:", TEXT, re.MULTILINE)) == 3
     context = _step("Build the context pack")
+    agent = _step("Let the pi agent write the posts")
+    check = _step("Check what the pi arm")
+    assert "GH_TOKEN: ${{ github.token }}" in check
+    assert "python" not in check.split("run: |", 1)[1]  # the agent can write to the checkout: no script of it is run
+    assert "GH_TOKEN: ${{ github.token }}" in agent
+    assert "if: inputs.arm == 'pi'" in agent
     assert "GH_TOKEN: ${{ github.token }}" in context
     assert "post_context.py" in context
     for word in ("ollama", "generate_posts", "pull_llm", "install_ollama"):
         assert word not in context.lower(), word
     for name, text in _steps().items():
-        if name != context.split("\n", 1)[0].removeprefix("name: "):
+        if text not in (context, agent, check):
             assert "GH_TOKEN" not in text, name
     assert "GH_TOKEN" not in TEXT.split("    steps:\n", 1)[0]  # not in the environment of the job either
     checkout = _step("actions/checkout")
@@ -160,10 +174,15 @@ def test_the_steps_run_in_the_order_that_fails_early_and_keeps_the_model_last():
         "actions/setup-python@v7",
         "Build the context pack from the release page",
         "Describe the runner",
+        "actions/setup-node@v7",
+        "Install the pi agent (pinned in .github/tier2/pins.env)",
         "Install Ollama (pinned in .github/tier2/pins.env) and start the server",
         "Pull the model",
         "Write the posts",
+        "Let the pi agent write the posts",
+        "Stop the agent and discard an unfinished folder",
         "Show what the Ollama server reported",
+        "Check what the pi arm is about to upload",
         "Upload the posts and the run files",
     ]
     assert names == order
@@ -212,6 +231,9 @@ def test_every_option_the_workflow_passes_exists_in_the_scripts():
     assert posts >= {"--pack-file", "--platform", "--model", "--num-ctx", "--num-predict", "--timeout", "--out-dir"}
     assert context <= set(pc.build_parser()._option_string_actions)  # noqa: SLF001
     assert posts <= set(gp.build_parser()._option_string_actions)  # noqa: SLF001
+    agent = _flags_of("pi_posts.py")
+    assert agent >= posts | {"--root", "--repo"}
+    assert agent <= set(pi.build_parser()._option_string_actions)  # noqa: SLF001
 
 
 def test_the_files_the_workflow_runs_exist_and_ollama_comes_from_the_pinned_installer():
@@ -222,6 +244,7 @@ def test_the_files_the_workflow_runs_exist_and_ollama_comes_from_the_pinned_inst
     assert paths >= {
         ".github/release/post_context.py",
         ".github/release/generate_posts.py",
+        ".github/release/pi_posts.py",
         ".github/tier2/install_ollama.sh",
         ".github/tier2/pull_llm.sh",
     }
@@ -278,18 +301,178 @@ def test_the_model_step_has_the_settings_of_the_ollama_server_and_no_credentials
 
 
 def test_the_posts_and_the_run_files_are_uploaded_even_when_a_check_or_the_model_fails():
-    """The artifact is the way to read the posts after the run; it is uploaded with ``always()``."""
+    """The artifact is the way to read the posts after the run; it is uploaded with ``always()``.
+
+    In the pi arm the upload also needs both steps that clean the folder to have succeeded.
+    """
     upload = _step("Upload the posts")
-    assert "if: always()" in upload
+    condition = "(steps.cleared.outcome == 'success' && steps.checked.outcome == 'success')"
+    assert f"if: always() && (inputs.arm != 'pi' || {condition})\n" in upload
+    for name, step_id in (("Stop the agent", "cleared"), ("Check what the pi arm", "checked")):
+        assert f"id: {step_id}\n" in _step(name)
+        assert "if: always() && inputs.arm == 'pi'" in _step(name)
+    assert '--rebuilt-file "$RUNNER_TEMP/posts-rebuilt"' in _step("Let the pi agent write the posts")
     assert "path: post-out/" in upload
-    assert "name: release-posts-${{ github.run_id }}-${{ github.run_attempt }}" in upload
+    assert "name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}" in upload
     assert "retention-days: 30" in upload
+
+
+def _script(step: str) -> str:
+    """Return the script of the ``run: |`` block of a step."""
+    return textwrap.dedent(_step(step).split("run: |\n", 1)[1])
+
+
+def _run_step(step: str, work: Path, *, marker: str = "", **env: str) -> subprocess.CompletedProcess:
+    """Run the script of a step in ``work``, the way the runner runs a ``run:`` step.
+
+    The variable that marks the processes of an agent is renamed to ``marker``, so that no step can stop the agent of
+    a test that runs at the same time.
+    """
+    script = _script(step).replace(f"^{pi.SESSION_VARIABLE}=", f"^{marker or f'CHECK_{uuid.uuid4().hex}'}=")
+    env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(work / "temp"), **env}
+    process = subprocess.Popen(
+        ["bash", "-e", "-c", script],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)  # a copy blocked on a named pipe would outlive the shell
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+
+
+def _finished(work: Path) -> None:
+    """Leave the marker the script writes once the folder holds its own files only."""
+    (work / "temp").mkdir(exist_ok=True)
+    (work / "temp" / "posts-rebuilt").touch()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "unfinished"])
+def test_what_an_agent_left_running_is_stopped_and_only_a_finished_folder_is_kept(tmp_path: Path, finished: bool):
+    """Without the marker of the script, nothing in the folder is known to be its own."""
+    assert f"^{pi.SESSION_VARIABLE}=" in _script("Stop the agent")
+    marker = f"CHECK_{uuid.uuid4().hex}"
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    (folder / "linkedin.md").write_text("Who wrote this?\n", encoding="utf-8")
+    if finished:
+        _finished(tmp_path)
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={marker: "1"})
+    try:
+        done = _run_step("Stop the agent", tmp_path, marker=marker)
+        assert done.returncode == 0, done.stderr
+        assert left.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        left.kill()
+        left.wait()
+    assert folder.exists() is finished
+    assert (folder / "linkedin.md").exists() is finished
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_after_a_forced_kill_only_the_server_logs_are_uploaded(tmp_path: Path):
+    """The steps run in the order of the workflow on what a killed script leaves: no marker, the agent's files.
+
+    A named pipe where the server log is copied to would hang the copy, and the job, if it were still there.
+    """
+    (tmp_path / "temp").mkdir()
+    for name in ("ollama-server.log", "pull.log"):
+        (tmp_path / "temp" / name).write_text("runner started\n", encoding="utf-8")
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    os.mkfifo(folder / "ollama-server.log")
+    (folder / "agent-notes.txt").write_text("anything\n", encoding="utf-8")
+    assert _run_step("Stop the agent", tmp_path).returncode == 0
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["ollama-server.log", "pull.log"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_a_forged_marker_with_pipes_and_links_does_not_stall_or_misdirect_the_log_step(tmp_path: Path):
+    """The agent can create the marker too: the copy of the logs must still not wait on a pipe or follow a link."""
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "temp" / "ollama-server.log").write_text("runner started\n", encoding="utf-8")
+    (tmp_path / "temp" / "pull.log").write_text("pulled\n", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("untouched\n", encoding="utf-8")
+    folder = tmp_path / "post-out"
+    folder.mkdir()
+    (folder / "linkedin.md").write_text("The post.\n", encoding="utf-8")
+    os.mkfifo(folder / "ollama-server.log")
+    (folder / "pull.log").symlink_to(tmp_path / "outside.txt")
+    _finished(tmp_path)
+    assert _run_step("Stop the agent", tmp_path).returncode == 0
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["linkedin.md", "ollama-server.log", "pull.log"]
+    assert (folder / "pull.log").read_text(encoding="utf-8") == "pulled\n"
+    assert (tmp_path / "outside.txt").read_text(encoding="utf-8") == "untouched\n"
+    (tmp_path / "temp" / "ollama-server.log").unlink()
+    os.mkfifo(tmp_path / "temp" / "ollama-server.log")  # the source of the copy can be replaced as well
+    assert _run_step("Show what the Ollama server", tmp_path).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_a_link_in_the_place_of_the_folder_is_removed_and_never_followed(tmp_path: Path):
+    """``post-out`` itself can be made a link, and an upload would follow it."""
+    assert _run_step("Stop the agent", tmp_path).returncode == 0  # nothing was written yet
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("t0ken", encoding="utf-8")
+    for finished in (False, True):
+        (tmp_path / "post-out").symlink_to(outside, target_is_directory=True)
+        if finished:
+            _finished(tmp_path)
+            assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="t0ken").returncode == 0
+        else:
+            assert _run_step("Stop the agent", tmp_path).returncode == 0
+        assert not (tmp_path / "post-out").is_symlink()
+        assert (outside / "keep.txt").read_text(encoding="utf-8") == "t0ken"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
+def test_the_check_before_the_upload_removes_the_token_and_the_links(tmp_path: Path):
+    """It does not depend on the script, and fails without a token to look for, so that nothing is uploaded."""
+    token = "ghs_secret_of_the_run"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text(token, encoding="utf-8")
+    folder = tmp_path / "post-out"
+    (folder / "deep" / token).mkdir(parents=True)
+    (folder / "deep" / token / "inside").write_text("x", encoding="utf-8")
+    (folder / f"name-{token}").write_text("x", encoding="utf-8")
+    (folder / "deep" / "leak.txt").write_text(f"a {token} b", encoding="utf-8")
+    (folder / "-rf leak").write_bytes(b"\0\xff" + token.encode())
+    (folder / ".hidden").write_text(token, encoding="utf-8")
+    (folder / "linkedin.md").write_text("The post.\n", encoding="utf-8")
+    (folder / "file-link").symlink_to(outside / "keep.txt")
+    (folder / "folder-link").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(folder / "pipe")
+    done = _run_step("Check what the pi arm", tmp_path, GH_TOKEN=token)
+    assert done.returncode == 0, done.stderr
+    assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == ["deep", "linkedin.md"]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == token  # a link is removed, never followed
+    assert _run_step("Check what the pi arm", tmp_path, GH_TOKEN="").returncode != 0
 
 
 def test_the_actions_are_the_versions_of_the_other_release_workflows():
     """One version of each action across the release chain, so one update (Dependabot) moves all of them."""
     used = set(re.findall(r"uses: (\S+@\S+)", TEXT))
-    assert used == {"actions/checkout@v7", "actions/setup-python@v7", "actions/upload-artifact@v7"}
+    assert used == {
+        "actions/checkout@v7",
+        "actions/setup-node@v7",  # only the pi arm installs an npm package
+        "actions/setup-python@v7",
+        "actions/upload-artifact@v7",
+    }
+    used.discard("actions/setup-node@v7")
     notes = (WORKFLOWS / "release-notes.yml").read_text(encoding="utf-8")
     assert used <= set(re.findall(r"uses: (\S+@\S+)", notes))
 
@@ -311,3 +494,31 @@ def test_the_lines_of_the_server_log_cannot_start_a_workflow_command():
         assert (
             shown == b": :error::x\n: :add-mask::y\nlayers :: ok\nprogress\n: :group::g\n# #[error]z and # #[group]w\n"
         )
+
+
+def test_the_arm_is_plain_unless_the_pi_agent_is_asked_for():
+    """The default run is the one of before the pi arm; every step of one arm only runs for that arm."""
+    assert _options("arm") == ["plain", "pi"]
+    assert _default("arm") == "plain"
+    assert "if: inputs.arm == 'plain'" in _step("Write the posts")
+    for name in ("actions/setup-node", "Install the pi agent", "Let the pi agent write the posts"):
+        assert "if: inputs.arm == 'pi'" in _step(name), name
+    validate = _step("Validate the inputs")
+    assert '[[ "$ARM" != "pi" || "$NUM_CTX" -ge 16384 ]] || fail' in validate
+
+
+def test_the_pi_agent_is_installed_from_the_pinned_version_without_install_scripts():
+    """The version is set in ``pins.env`` only, and the package cannot run code while it is installed."""
+    pins = (REPO_ROOT / ".github" / "tier2" / "pins.env").read_text(encoding="utf-8")
+    assert re.search(r'^PI_VERSION="\d+\.\d+\.\d+"$', pins, re.MULTILINE)
+    install = _step("Install the pi agent")
+    assert "source .github/tier2/pins.env" in install
+    assert '--ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@$PI_VERSION"' in install
+
+
+def test_the_context_pack_of_the_pi_arm_is_written_outside_the_checkout():
+    """The agent must find the context itself; the pack is for the checks and is read from where it was written."""
+    context = _step("Build the context pack")
+    assert 'if [[ "$ARM" == "pi" ]]; then pack_dir="$RUNNER_TEMP/reference"; fi' in context
+    assert '--out-dir "$pack_dir"' in context
+    assert '--pack-file "$RUNNER_TEMP/reference/context_pack.md"' in _step("Let the pi agent write the posts")

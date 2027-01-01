@@ -5,6 +5,9 @@ user message: the models are small, so the block is short, states each rule once
 examples (an example is copied, and a long list of rules crowds out what the model knows about writing). The facts of a
 release never come from this text, only from the pack.
 
+The pi arm (``pi_posts.py``) sends the same guidelines to an agent that has no pack: ``agent_message`` tells it where
+the context is, by the title of each page section and never by a line number.
+
 The rules come from the research on posts about package releases: a real problem or result in the first two lines, one
 idea, first person, the value before the install instructions, one concrete question at the end, and none of the stock
 phrases that readers recognize as generated text; hashtags and long posts make no measurable difference, so the posts
@@ -12,6 +15,8 @@ have no hashtags and stay short.
 """
 
 from __future__ import annotations
+
+from post_context import INDEX_FILE, INDEX_TITLE, INSTALL_FILE, INSTALL_INTRO_HEADING, INSTALL_ROUTES
 
 PLATFORMS = ("linkedin", "facebook")
 PLATFORM_NAMES = {"linkedin": "LinkedIn", "facebook": "Facebook"}
@@ -61,3 +66,22 @@ def task_block(platform: str) -> str:
 def user_message(pack_text: str, platform: str) -> str:
     """Return the one message the model gets: the context pack, a blank line and the task block."""
     return f"{pack_text.rstrip()}\n\n{task_block(platform)}"
+
+
+def agent_message(platform: str, *, tag: str, links: str, note: str) -> str:
+    """Return the message of the pi arm: the note, the links, and the task block with where to read the context.
+
+    The note and the links are the ones of the context pack. Everything else the agent reads itself.
+    """
+    routes = ", ".join(f'"{heading}"' for heading in INSTALL_ROUTES)
+    title = INDEX_TITLE.split("\n")[1]
+    pointers = (
+        "The context is not attached. Before you write, read it with your tools:\n"
+        f"1. The release: run `gh release view {tag} --json name,tagName,body`.\n"
+        f'2. About the package: the text under the title "{title}" in {INDEX_FILE.as_posix()}.\n'
+        f'3. How to install: {INSTALL_FILE.as_posix()}, the introduction under "{INSTALL_INTRO_HEADING}" and the '
+        f"sections {routes}."
+    )
+    note_block = f"<maintainer_note>\n{note.strip()}\n</maintainer_note>\n\n" if note.strip() else ""
+    task = task_block(platform).replace(f"\n\n{CLOSING}", f"\n\n{pointers}\n\n{CLOSING}")
+    return f"{note_block}<links_to_use>\n{links.strip()}\n</links_to_use>\n\n{task}"

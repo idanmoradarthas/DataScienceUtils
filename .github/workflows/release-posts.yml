@@ -9,14 +9,18 @@
 #   4. Release - Draft the LinkedIn and Facebook posts            (this one; run it after 2 and 3, the posts show how to
 #                                                                  install from PyPI and from Anaconda)
 #
-# One job, in this order:
-#   1. context  Reads the release page (title and notes) with "gh release view" and the overview and the install routes
-#               from docs/source, and writes the context pack. This is the only step that has the token of the run, and
-#               the token can only read (contents: read).
-#   2. model    Ollama and the model write one post per platform from the context pack and the task block of the
-#               platform (.github/release/post_prompts.py). The model step has no token and no secret. Each post is
-#               checked by code against the message it was written from; a failed check is a warning in the log, the
-#               model gets no second try.
+# One job. The input "arm" picks how the model gets the facts of the release, so that the two can be compared:
+#   plain  1. context  Reads the release page (title and notes) with "gh release view" and the overview and the install
+#                      routes from docs/source, and writes the context pack. This step has the token of the run, and
+#                      the token can only read (contents: read).
+#          2. model    Ollama and the model write one post per platform from the context pack and the task block of the
+#                      platform (.github/release/post_prompts.py). The model step has no token and no secret. Each post
+#                      is checked by code against the message it was written from; a failed check is a warning in the
+#                      log, the model gets no second try.
+#   pi     The model runs as the pi agent (.github/release/pi_posts.py): it gets the same task block, note and links,
+#          but reads the release page and the docs itself with its tools. The step that runs it has the same read-only
+#          token, for "gh release view". The posts are checked the same way, against the same context pack, which the
+#          agent does not get.
 #
 # The maintainer's note is an input of the run, not part of the code: every release has another focus, so the person who
 # starts the workflow says what this release should be remembered for (or leaves the input empty). It reaches the
@@ -50,6 +54,14 @@ on:
         required: true
         type: string
         default: "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
+      arm:
+        description: "plain = the model gets the context and writes; pi = the pi agent reads the release page and the docs with its tools, then writes (use num_ctx 32768 and kv_cache q8_0)"
+        required: true
+        type: choice
+        options:
+          - plain
+          - pi
+        default: plain
       platform:
         description: "Which post to write"
         required: true
@@ -123,7 +135,7 @@ defaults:
 
 jobs:
   posts:
-    name: "Draft the posts with ${{ inputs.model }} (read-only)"
+    name: "Draft the posts with ${{ inputs.model }} (${{ inputs.arm }}, read-only)"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(inputs.time_limit_minutes) }}
     env:
@@ -145,6 +157,8 @@ jobs:
           MODEL: ${{ inputs.model }}
           THREADS: ${{ inputs.threads }}
           MAX_TOKENS: ${{ inputs.max_answer_tokens }}
+          ARM: ${{ inputs.arm }}
+          NUM_CTX: ${{ inputs.num_ctx }}
         run: |
           fail() { echo "::error title=Invalid input::$1"; exit 1; }
           [[ -z "$TAG" || "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "tag must look like v1.10.0, or be empty for the latest release"
@@ -152,6 +166,7 @@ jobs:
           [[ "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || fail "model must look like name:tag or hf.co/owner/repo:quant, for example granite4.1:3b"
           [[ -z "$THREADS" || "$THREADS" =~ ^[0-9]{1,3}$ ]] || fail "threads must be a number, or empty"
           [[ "$MAX_TOKENS" =~ ^[0-9]{3,6}$ ]] || fail "max_answer_tokens must be a number"
+          [[ "$ARM" != "pi" || "$NUM_CTX" -ge 16384 ]] || fail "the pi arm needs num_ctx of 16384 or more: the agent reads files"
           echo "Inputs are valid."
 
       - uses: actions/checkout@v7
@@ -163,22 +178,26 @@ jobs:
         with:
           python-version: "3.13"
 
-      # The only step with the token of the run. It reads the release page (and fails early, before the model is
-      # downloaded, when there is none) and writes the context pack; it runs no model and no model output.
+      # It reads the release page (and fails early, before the model is downloaded, when there is none) and writes the
+      # context pack; it runs no model and no model output. In the pi arm the agent has to find the context itself, so
+      # the pack is written outside the checkout and is deleted before the agent starts (it is used for the checks).
       - name: Build the context pack from the release page
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
           NOTE: ${{ inputs.maintainer_note }}
+          ARM: ${{ inputs.arm }}
         run: |
           printf '%s' "$NOTE" > "$RUNNER_TEMP/maintainer_note.txt"
+          pack_dir=post-out
+          if [[ "$ARM" == "pi" ]]; then pack_dir="$RUNNER_TEMP/reference"; fi
           python .github/release/post_context.py \
             --root . \
             --repo "$REPOSITORY" \
             --tag "$TAG" \
             --note-file "$RUNNER_TEMP/maintainer_note.txt" \
-            --out-dir post-out
+            --out-dir "$pack_dir"
 
       - name: Describe the runner
         run: |
@@ -191,6 +210,19 @@ jobs:
             df -h / | sed -n 1,2p
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v7
+        if: inputs.arm == 'pi'
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install the pi agent (pinned in .github/tier2/pins.env)
+        if: inputs.arm == 'pi'
+        run: |
+          source .github/tier2/pins.env
+          npm install --global --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@$PI_VERSION"
+          pi --version
 
       - name: Install Ollama (pinned in .github/tier2/pins.env) and start the server
         run: OLLAMA_LOG="$RUNNER_TEMP/ollama-server.log" bash .github/tier2/install_ollama.sh
@@ -207,8 +239,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The model step: no token and no secret in its environment.
+      # The model step of the plain arm: no token and no secret in its environment.
       - name: Write the posts
+        if: inputs.arm == 'plain'
         env:
           MODEL: ${{ inputs.model }}
           PLATFORM: ${{ inputs.platform }}
@@ -229,22 +262,90 @@ jobs:
             --timeout "$(( (TIME_LIMIT - 30) * 60 ))" \
             --out-dir post-out
 
+      # The model step of the pi arm. The agent runs commands that the model chooses, among them `gh release view`, so it
+      # gets the token of the run: it can only read (see permissions), the script gives the agent no other variable of
+      # the job, and removes the token from everything it writes. `exec`: a cancelled run signals only the first process
+      # of a step, so that must be the script, which then ends the agent and cleans up, and not the shell.
+      - name: Let the pi agent write the posts
+        if: inputs.arm == 'pi'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          MODEL: ${{ inputs.model }}
+          PLATFORM: ${{ inputs.platform }}
+          NUM_CTX: ${{ inputs.num_ctx }}
+          MAX_TOKENS: ${{ inputs.max_answer_tokens }}
+          THINK: ${{ inputs.think }}
+          THREADS: ${{ inputs.threads }}
+          TIME_LIMIT: ${{ inputs.time_limit_minutes }}
+        run: |
+          exec python .github/release/pi_posts.py \
+            --pack-file "$RUNNER_TEMP/reference/context_pack.md" \
+            --root . \
+            --repo "$REPOSITORY" \
+            --platform "$PLATFORM" \
+            --model "$MODEL" \
+            --num-ctx "$NUM_CTX" \
+            --num-predict "$MAX_TOKENS" \
+            --num-thread "${THREADS:-$(nproc)}" \
+            --think "$THINK" \
+            --timeout "$(( (TIME_LIMIT - 30) * 60 ))" \
+            --rebuilt-file "$RUNNER_TEMP/posts-rebuilt" \
+            --out-dir post-out
+
+      # The script writes post-out only after the sessions, and then creates the marker. Without the marker (it was killed
+      # outright, or stopped before that) whatever is in the folder came from the agent. So before a step writes into it:
+      # stop what an agent left running, and discard a folder the script did not finish. The agent runs as the same user
+      # and can create the marker itself, so links and named pipes, which a copy would follow or wait on, go either way.
+      - name: Stop the agent and discard an unfinished folder
+        id: cleared
+        if: always() && inputs.arm == 'pi'
+        run: |
+          for environ in /proc/[0-9]*/environ; do
+            if grep -qz '^RELEASE_POSTS_SESSION=' "$environ" 2>/dev/null; then
+              pid="${environ#/proc/}"
+              kill -KILL "${pid%/environ}" 2>/dev/null || true
+            fi
+          done
+          if [ ! -f "$RUNNER_TEMP/posts-rebuilt" ]; then rm -rf -- post-out; fi
+          if [ -L post-out ] || [ ! -d post-out ]; then rm -f -- post-out; fi
+          if [ -d post-out ]; then find post-out ! -type f ! -type d -delete; fi
+
       - name: Show what the Ollama server reported
         if: always()
         run: |
           mkdir -p post-out
-          cp "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log" post-out/ 2>/dev/null || true
+          for log in "$RUNNER_TEMP/ollama-server.log" "$RUNNER_TEMP/pull.log"; do
+            # Only a regular file: a named pipe under its name would never be copied to its end.
+            if [ -f "$log" ]; then cp "$log" post-out/ || true; fi
+          done
           if [ -f post-out/ollama-server.log ]; then
             # A line of the log that starts with :: would run as a workflow command (and ##[ is an older marker of the log
             # viewer), so they are shown as : : and # #[ instead. The runner also ends a line at a bare CR: split there first.
             grep -iE "threads|flash|kv|layers|offload|context|memory|runner started|error|warn" post-out/ollama-server.log | tail -n 60 | tr '\r' '\n' | sed -E 's/^[[:space:]]*::/: :/; s/##\[/# #[/g' || true
           fi
 
+      # A last check that does not depend on the script, after everything has been written into the folder: remove links
+      # and special files, and every file that holds the token in its text or name. No check, no upload.
+      - name: Check what the pi arm is about to upload
+        id: checked
+        if: always() && inputs.arm == 'pi'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          token="${GH_TOKEN:?no token to look for}"
+          if [ -L post-out ]; then rm -f post-out; fi
+          if [ -d post-out ]; then
+            find post-out -depth -name "*$token*" -exec rm -rf -- {} +
+            find post-out ! -type f ! -type d -delete
+            { grep -rlZF -e "$token" post-out || true; } | xargs -0 -r rm -f --
+          fi
+
       - name: Upload the posts and the run files
-        if: always()
+        if: always() && (inputs.arm != 'pi' || (steps.cleared.outcome == 'success' && steps.checked.outcome == 'success'))
         uses: actions/upload-artifact@v7
         with:
-          name: release-posts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-posts-${{ inputs.arm }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: post-out/
           if-no-files-found: warn
           retention-days: 30
