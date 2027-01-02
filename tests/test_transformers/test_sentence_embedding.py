@@ -450,3 +450,15 @@ def test_fit_accepts_metadata_params(patch_st):
     t = SentenceEmbeddingTransformer()
     t.fit(["a"], sample_weight=[1.0])
     assert t.transform(["b"], sample_weight=[1.0]).shape == (1, EMBEDDING_DIM)
+
+
+def test_get_feature_names_out_rejects_mismatched_fitted_name(patch_st):
+    """input_features differing from feature_names_in_ raises ValueError."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(pd.DataFrame({"text": ["a"]}))
+    assert len(t.get_feature_names_out(["text"])) == EMBEDDING_DIM
+    with pytest.raises(ValueError, match="not equal to feature_names_in_"):
+        t.get_feature_names_out(["other"])
+    t.fit(pd.DataFrame({0: ["a"]}))
+    assert not hasattr(t, "feature_names_in_")
+    assert len(t.get_feature_names_out(["x0"])) == EMBEDDING_DIM

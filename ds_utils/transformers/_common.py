@@ -41,11 +41,22 @@ def _deduplicate_names(names: List[str]) -> List[str]:
 
 
 def _record_feature_names(estimator: Any, X: Any) -> None:
-    """Record ``feature_names_in_`` when fitting on a DataFrame."""
-    if isinstance(X, pd.DataFrame):
-        estimator.feature_names_in_ = np.asarray([str(c) for c in X.columns], dtype=object)
+    """Record ``feature_names_in_`` only for all-string DataFrame columns."""
+    if isinstance(X, pd.DataFrame) and all(isinstance(c, str) for c in X.columns):
+        estimator.feature_names_in_ = np.asarray(list(X.columns), dtype=object)
     elif hasattr(estimator, "feature_names_in_"):
         del estimator.feature_names_in_
+
+
+def _validate_input_features(estimator: Any, input_features: Any) -> np.ndarray:
+    """Validate ``input_features`` against fitted names, if recorded."""
+    input_features = np.asarray(input_features, dtype=object)
+    if len(input_features) != estimator.n_features_in_:
+        raise ValueError(f"input_features has {len(input_features)} element(s), expected {estimator.n_features_in_}.")
+    fitted = getattr(estimator, "feature_names_in_", None)
+    if fitted is not None and not np.array_equal(input_features, fitted):
+        raise ValueError("input_features is not equal to feature_names_in_")
+    return input_features
 
 
 def _check_feature_names(estimator: Any, X: Any) -> None:

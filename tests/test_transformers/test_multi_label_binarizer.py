@@ -270,3 +270,16 @@ def test_common_edge_branches():
         mlb.transform([["a"]])
     mlb.fit([["a"]])
     assert not hasattr(mlb, "feature_names_in_")
+
+
+def test_get_feature_names_out_rejects_mismatched_fitted_name():
+    """input_features differing from feature_names_in_ raises ValueError."""
+    mlb = MultiLabelBinarizerTransformer()
+    mlb.fit(pd.DataFrame({"tags": [["a"]]}))
+    assert list(mlb.get_feature_names_out(["tags"])) == ["tags_a"]
+    with pytest.raises(ValueError, match="not equal to feature_names_in_"):
+        mlb.get_feature_names_out(["other"])
+    # Non-string columns are not recorded, so generated names are accepted.
+    mlb.fit(pd.DataFrame({0: [["a"]]}))
+    assert not hasattr(mlb, "feature_names_in_")
+    assert list(mlb.get_feature_names_out(["x0"])) == ["x0_a"]

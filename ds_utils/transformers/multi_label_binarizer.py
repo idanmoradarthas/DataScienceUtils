@@ -17,6 +17,7 @@ from ._common import (
     _deduplicate_names,
     _record_feature_names,
     _sanitize_column_name,
+    _validate_input_features,
 )
 
 ArrayLike = Union[np.ndarray, pd.Series, pd.DataFrame, Sequence[Any]]
@@ -183,16 +184,13 @@ class MultiLabelBinarizerTransformer(_TransformerTagsMixin, TransformerMixin, Ba
         prefix is ``"label"``; otherwise the prefix is the first validated input feature name.
 
         :param input_features: Names for the input column(s), or None. When provided, length must
-            match ``n_features_in_``.
+            match ``n_features_in_`` and, when ``feature_names_in_`` was recorded, the names must
+            equal it.
         :return: ``numpy.ndarray`` of shape ``(n_classes,)``, dtype ``object``, of output names.
         """
         check_is_fitted(self, "mlb_")
         if input_features is not None:
-            input_features = np.asarray(input_features, dtype=object)
-            if len(input_features) != self.n_features_in_:
-                raise ValueError(
-                    f"input_features has {len(input_features)} element(s), expected {self.n_features_in_}."
-                )
+            input_features = _validate_input_features(self, input_features)
             prefix = str(input_features[0])
         else:
             prefix = "label"

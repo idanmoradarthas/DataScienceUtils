@@ -15,7 +15,12 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.utils.validation import check_is_fitted
 
-from ._common import _TransformerTagsMixin, _check_feature_names, _record_feature_names
+from ._common import (
+    _TransformerTagsMixin,
+    _check_feature_names,
+    _record_feature_names,
+    _validate_input_features,
+)
 
 
 ArrayLike = Union[np.ndarray, pd.Series, pd.DataFrame, Sequence[Any]]
@@ -256,17 +261,14 @@ class SentenceEmbeddingTransformer(_TransformerTagsMixin, TransformerMixin, Base
         Names follow ``dim_0``, ``dim_1``, …, ``dim_{n-1}``.
 
         :param input_features: Names for the input column(s), or None. When provided, length must
-            match ``n_features_in_``.
+            match ``n_features_in_`` and, when ``feature_names_in_`` was recorded, the names must
+            equal it.
         :return: ``numpy.ndarray`` of dtype ``object``; length is ``embedding_dimension_``,
             or ``ceil(embedding_dimension_ / 8)`` for packed ``binary``/``ubinary`` output.
         """
         check_is_fitted(self, "embedding_dimension_")
         if input_features is not None:
-            input_features = np.asarray(input_features, dtype=object)
-            if len(input_features) != self.n_features_in_:
-                raise ValueError(
-                    f"input_features has {len(input_features)} element(s), expected {self.n_features_in_}."
-                )
+            _validate_input_features(self, input_features)
         n_out = self.embedding_dimension_
         if self.precision in ("binary", "ubinary"):
             # Packed bits: one uint8 column per 8 embedding dimensions.
