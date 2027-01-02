@@ -250,3 +250,18 @@ def test_package_exports():
 
     assert MLB is MultiLabelBinarizerTransformer
     assert SET.__name__ == "SentenceEmbeddingTransformer"
+
+
+def test_common_edge_branches():
+    """Cover dedup collision loop, refit clearing names, nameless transform, tags."""
+    mlb = MultiLabelBinarizerTransformer()
+    mlb.fit([["a b 2"], ["a b"], ["a_b"]])
+    names = list(mlb.get_feature_names_out())
+    assert len(names) == len(set(names)) == 3
+    assert mlb._more_tags() == {"allow_nan": True, "requires_y": False, "stateless": False}
+
+    mlb.fit(pd.DataFrame({"tags": [["a"]]}))
+    with pytest.warns(UserWarning, match="no feature names"):
+        mlb.transform([["a"]])
+    mlb.fit([["a"]])
+    assert not hasattr(mlb, "feature_names_in_")
