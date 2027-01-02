@@ -125,8 +125,8 @@ def plot_roc_curve_with_thresholds_annotations(
 
 
 def plot_precision_recall_curve_with_thresholds_annotations(
-    y_true: np.ndarray,
-    classifiers_names_and_scores_dict: Dict[str, np.ndarray],
+    y_true: ArrayLike,
+    classifiers_names_and_scores_dict: Dict[str, ArrayLike],
     *,
     positive_label: Optional[Union[int, float, bool, str]] = None,
     sample_weight: Optional[ArrayLike] = None,
