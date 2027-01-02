@@ -352,3 +352,10 @@ def test_directional_metrics_preserve_large_integer_precision():
         == 0.5
     )
     assert directional_accuracy_score(np.array([m, m + 1, m]), np.array([m, m + 1, m + 1])) == 0.5
+
+
+def test_directional_metrics_accept_numeric_string_inputs():
+    """Non-numeric dtypes fall back to float conversion, as before."""
+    assert directional_bias_score(["1", "2"], ["2", "1"]) == 0.0
+    with pytest.raises(ValueError, match="could not convert"):
+        directional_bias_score(["a"], ["1"])
