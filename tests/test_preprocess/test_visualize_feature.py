@@ -222,3 +222,18 @@ def test_visualize_feature_categorical_order_one_collapsed_value():
         "Other values"
     ]
     assert [int(patch.get_height()) for patch in ax.patches] == list(range(20, 10, -1)) + [10]
+
+
+def test_visualize_feature_other_values_category_stays_last():
+    """Regression: a real "Other values" category must not move the aggregate first.
+
+    The declared categories put "Other values" first and it is frequent
+    enough to stay in the top 10, while only category 9 collapses into it.
+    The aggregated bar still belongs last.
+    """
+    categories = ["Other values", *range(10)]
+    values = ["Other values"] * 2 + [i for i in range(9) for _ in range(12 - i)] + [9]
+    series = pd.Series(pd.Categorical(values, categories=categories), name="cats")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(9)] + ["Other values"]
+    assert [int(patch.get_height()) for patch in ax.patches] == list(range(12, 3, -1)) + [3]

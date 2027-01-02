@@ -34,7 +34,9 @@ def _copy_series_or_keep_top_10(series: pd.Series) -> pd.Series:
                     kept = sorted(top10.tolist())
                 except TypeError:
                     kept = top10.tolist()
-            categories = kept if "Other values" in kept else kept + ["Other values"]
+            # "Other values" is the aggregated bar, so it stays last even
+            # when a real category with that name is among the kept values.
+            categories = [category for category in kept if category != "Other values"] + ["Other values"]
             return collapsed.astype(pd.CategoricalDtype(categories=categories, ordered=True))
         return collapsed
     return series
