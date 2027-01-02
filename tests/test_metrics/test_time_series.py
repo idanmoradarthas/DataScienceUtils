@@ -393,7 +393,11 @@ def test_directional_metrics_keep_longdouble_weights():
         pytest.skip("no extended precision on this platform")
     w = np.array(["1e400", "1"], dtype=np.longdouble)
     assert directional_bias_score([1, 2], [2, 1], sample_weight=w) == 1.0
-    # Extended-precision complex weights narrow to inf as float: reject.
-    wc = np.array(["1e400+0j", "1"], dtype=np.clongdouble)
-    with pytest.raises(ValueError, match="finite"):
-        directional_bias_score([1, 2], [2, 1], sample_weight=wc)
+
+
+def test_directional_metrics_reject_complex_weights():
+    """Complex weights are rejected instead of discarding the imaginary part."""
+    with pytest.raises(ValueError, match="real-valued"):
+        directional_bias_score([1, 2], [2, 1], sample_weight=[1 + 0j, 1])
+    with pytest.raises(ValueError, match="real-valued"):
+        directional_accuracy_score([1, 2], [2, 1], sample_weight=np.array([1j, 1]))

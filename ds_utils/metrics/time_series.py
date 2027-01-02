@@ -37,10 +37,11 @@ def _validate_sample_weight(sample_weight, n_samples):
     if sample_weight is None:
         return None
     raw = _as_finite_array(sample_weight, "sample_weight")
-    # Keep extended precision (longdouble) through normalization.
+    if raw.dtype.kind == "c":
+        raise ValueError("sample_weight must be real-valued.")
+    # Keep extended precision (longdouble) through normalization. Other
+    # finite dtypes cannot overflow float64, so no re-check is needed.
     weights = raw if raw.dtype == np.longdouble else raw.astype(float)
-    if not np.all(np.isfinite(weights)):
-        raise ValueError("sample_weight must contain only finite values.")
     if len(weights) != n_samples:
         raise ValueError(f"Sample weight length ({len(weights)}) does not match sample count ({n_samples})")
     if np.any(weights < 0):
