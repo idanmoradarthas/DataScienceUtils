@@ -369,3 +369,27 @@ def test_directional_bias_rejects_zero_sum_weights():
             np.array([2.0, 1.0]),
             sample_weight=np.array([0.0, 0.0]),
         )
+
+
+def test_directional_bias_preserves_timedelta_units_and_rejects_nat():
+    """2 days > 24 hours; NaT is rejected, not converted to a count."""
+    assert (
+        directional_bias_score(
+            np.array([2], dtype="timedelta64[D]"),
+            np.array([24], dtype="timedelta64[h]"),
+        )
+        == -1.0
+    )
+    with pytest.raises(ValueError, match="finite"):
+        directional_bias_score(
+            np.array(["NaT"], dtype="datetime64[D]"),
+            np.array(["2027-01-01"], dtype="datetime64[D]"),
+        )
+
+
+def test_directional_metrics_keep_longdouble_weights():
+    """Extended-precision weights are not narrowed to inf/zero."""
+    if np.longdouble == np.float64:
+        pytest.skip("no extended precision on this platform")
+    w = np.array(["1e400", "1"], dtype=np.longdouble)
+    assert directional_bias_score([1, 2], [2, 1], sample_weight=w) == 1.0

@@ -18,6 +18,11 @@ def _as_finite_array(values, name):
     direction comparisons.
     """
     array = np.asarray(values).flatten()
+    if array.dtype.kind in "Mm":
+        # Keep datetime/timedelta units for subtraction; reject NaT.
+        if np.any(np.isnat(array)):
+            raise ValueError(f"{name} must contain only finite values.")
+        return array
     if array.dtype.kind not in "biufc":
         # Lists of mixed/object values and numeric strings: fall back to
         # float conversion, which also rejects non-numeric entries.
@@ -31,7 +36,11 @@ def _validate_sample_weight(sample_weight, n_samples):
     """Return validated sample weights, or None when not provided."""
     if sample_weight is None:
         return None
-    weights = _as_finite_array(sample_weight, "sample_weight").astype(float)
+    raw = _as_finite_array(sample_weight, "sample_weight")
+    # Keep extended precision (longdouble) through normalization.
+    weights = raw if raw.dtype == np.longdouble else raw.astype(float)
+    if not np.all(np.isfinite(weights)):
+        raise ValueError("sample_weight must contain only finite values.")
     if len(weights) != n_samples:
         raise ValueError(f"Sample weight length ({len(weights)}) does not match sample count ({n_samples})")
     if np.any(weights < 0):
