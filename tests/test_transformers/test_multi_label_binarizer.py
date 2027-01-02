@@ -211,6 +211,11 @@ def test_inverse_transform_roundtrip():
         mlb = MultiLabelBinarizerTransformer(sparse_output=sparse_output)
         out = mlb.fit_transform(X)
         assert mlb.inverse_transform(out) == [("a", "b"), ("c",), ()]
+    # Pandas output round trip: DataFrame must not iterate column names.
+    mlb = MultiLabelBinarizerTransformer()
+    mlb.set_output(transform="pandas")
+    out = mlb.fit_transform(X)
+    assert mlb.inverse_transform(out) == [("a", "b"), ("c",), ()]
 
 
 def test_feature_name_collisions_deduplicated():

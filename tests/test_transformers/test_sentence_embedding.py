@@ -30,6 +30,9 @@ def _make_mock_model(embedding_dim: int = EMBEDDING_DIM) -> MagicMock:
 
     def _encode(sentences, **kwargs):
         n = len(sentences)
+        if kwargs.get("precision") in ("binary", "ubinary"):
+            packed = (embedding_dim + 7) // 8
+            return np.zeros((n, packed), dtype=np.uint8)
         return np.random.default_rng().standard_normal((n, embedding_dim)).astype(np.float32)
 
     model.encode.side_effect = _encode
@@ -383,11 +386,13 @@ def test_empty_input_list(patch_st):
     assert out.shape == (0, EMBEDDING_DIM)
 
 
-def test_binary_feature_names_are_packed(patch_st):
+@pytest.mark.parametrize("precision", ["binary", "ubinary"])
+def test_binary_feature_names_are_packed(patch_st, precision):
     """Binary precision packs 8 dims per column; names must match output width."""
-    t = SentenceEmbeddingTransformer(precision="binary")
+    t = SentenceEmbeddingTransformer(precision=precision)
     t.fit(["a"])
     assert list(t.get_feature_names_out()) == ["dim_0"]  # ceil(5 / 8)
+    assert len(t.get_feature_names_out()) == t.transform(["a"]).shape[1]
 
 
 def test_set_params_failure_keeps_fitted_state(patch_st):
@@ -410,6 +415,24 @@ def test_cache_model_shares_across_instances(patch_st):
     b.fit(["y"])
     assert mock_cls.call_count == 1
     assert a.model_ is b.model_
+    SentenceEmbeddingTransformer._model_cache.clear()
+
+
+def test_cache_model_toggle_applies_on_refit(patch_st):
+    """Toggling cache_model reloads on next fit, both directions."""
+    mock_cls, _ = patch_st
+    mock_cls.side_effect = lambda *a, **k: _make_mock_model()
+    SentenceEmbeddingTransformer._model_cache.clear()
+    t = SentenceEmbeddingTransformer(model_name="toggle-model")
+    t.fit(["x"])
+    private = t.model_
+    t.set_params(cache_model=True).fit(["x"])
+    other = SentenceEmbeddingTransformer(model_name="toggle-model", cache_model=True).fit(["y"])
+    assert t.model_ is other.model_
+    t.set_params(cache_model=False).fit(["x"])
+    assert t.model_ is not other.model_
+    assert mock_cls.call_count == 3
+    assert private is not None
     SentenceEmbeddingTransformer._model_cache.clear()
 
 

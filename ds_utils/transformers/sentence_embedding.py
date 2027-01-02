@@ -126,7 +126,7 @@ class SentenceEmbeddingTransformer(_TransformerTagsMixin, TransformerMixin, Base
                 f"Invalid parameter(s) {sorted(unknown)} for SentenceEmbeddingTransformer. "
                 f"Valid parameters are: {sorted(valid_keys)}."
             )
-        model_reload_params = {"model_name", "device", "truncate_dim"}
+        model_reload_params = {"model_name", "device", "truncate_dim", "cache_model"}
         changed = {k for k in model_reload_params & params.keys() if params[k] != getattr(self, k)}
         result = super().set_params(**params)
         if changed and hasattr(self, "model_"):
