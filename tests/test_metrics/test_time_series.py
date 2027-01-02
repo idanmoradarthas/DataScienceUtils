@@ -389,7 +389,7 @@ def test_directional_bias_preserves_timedelta_units_and_rejects_nat():
 
 def test_directional_metrics_keep_longdouble_weights():
     """Extended-precision weights are not narrowed to inf/zero."""
-    if np.longdouble == np.float64:
+    if np.finfo(np.longdouble).max <= np.finfo(np.float64).max:
         pytest.skip("no extended precision on this platform")
     w = np.array(["1e400", "1"], dtype=np.longdouble)
     assert directional_bias_score([1, 2], [2, 1], sample_weight=w) == 1.0
