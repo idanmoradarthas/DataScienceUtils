@@ -126,7 +126,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-posts
+  group: release-posts-${{ inputs.arm }}-${{ inputs.model }}
   cancel-in-progress: false
 
 defaults:
