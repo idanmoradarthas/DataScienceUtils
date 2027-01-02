@@ -320,3 +320,20 @@ def test_directional_bias_rejects_nan_and_bad_weights(kwargs):
     """Bias likewise rejects non-finite inputs and negative weights."""
     with pytest.raises(ValueError, match="finite|non-negative"):
         directional_bias_score(**kwargs)
+
+
+def test_directional_metrics_reject_zero_weight_after_excluding_equal():
+    """Weights only on excluded samples leave no positive-weight remainder."""
+    with pytest.raises(ValueError, match="positive sum for the remaining"):
+        directional_accuracy_score(
+            np.array([0.0, 1.0]),
+            np.array([0.0, 1.0]),
+            baseline=np.array([0.0, 0.0]),
+            sample_weight=np.array([1.0, 0.0]),
+        )
+    with pytest.raises(ValueError, match="positive sum for the remaining"):
+        directional_bias_score(
+            np.array([1.0, 2.0]),
+            np.array([1.0, 3.0]),
+            sample_weight=np.array([1.0, 0.0]),
+        )

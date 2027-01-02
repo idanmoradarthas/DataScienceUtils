@@ -376,3 +376,11 @@ def test_roc_dead_multiclass_params_are_deprecated():
     """average/multi_class/labels do nothing for binary ROC and warn instead of pretending."""
     with pytest.warns(DeprecationWarning, match="deprecated and ignored"):
         plot_roc_curve_with_thresholds_annotations([0, 0, 1, 1], {"model": [0.1, 0.2, 0.8, 0.9]}, multi_class="ovr")
+
+
+def test_roc_accepts_list_sample_weight():
+    """sample_weight may be a plain list, like the other array-like inputs."""
+    fig = plot_roc_curve_with_thresholds_annotations(
+        [0, 0, 1, 1], {"model": [0.1, 0.2, 0.8, 0.9]}, sample_weight=[1, 1, 2, 2]
+    )
+    assert "AUC = 1.00" in fig.data[0].name
