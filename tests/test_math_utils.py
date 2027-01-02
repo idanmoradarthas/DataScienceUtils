@@ -96,3 +96,9 @@ def test_mixed_type_series():
     result = safe_percentile(series, 50)
     assert result == 3.0
     assert isinstance(result, np.floating)
+
+
+@pytest.mark.parametrize("x", [np.array([True, False, True]), pd.Series([True, False, True])])
+def test_bool_input(x):
+    """Boolean input is treated as 0/1 instead of crashing in np.percentile."""
+    assert safe_percentile(x, 50) == 1.0

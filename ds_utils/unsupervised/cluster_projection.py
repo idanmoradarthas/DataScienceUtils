@@ -56,15 +56,8 @@ def _plot_cluster_scatter(
     # Plot data points
     for i, cluster_label in enumerate(unique_labels):
         cluster_data = X_plot[cluster_labels == cluster_label]
-        color = colors(i) if callable(colors) else colors[i]
-        scatter_kwargs = {"alpha": 0.6, "s": 50, **kwargs}
-        ax.scatter(
-            cluster_data[:, 0],
-            cluster_data[:, 1],
-            c=[color],
-            label=f"Cluster {cluster_label}",
-            **scatter_kwargs,
-        )
+        scatter_kwargs = {"alpha": 0.6, "s": 50, "c": [colors[i]], "label": f"Cluster {cluster_label}", **kwargs}
+        ax.scatter(cluster_data[:, 0], cluster_data[:, 1], **scatter_kwargs)
 
     # Plot cluster centers if available
     if cluster_centers_plot is not None:
@@ -96,7 +89,10 @@ def _reduce_dimensions(
         return X_2d, centers_2d, "PC1", "PC2", f"PCA Explained Variance: {pca.explained_variance_ratio_.sum():.1%}"
 
     if reduction_method == "tsne":
-        tsne = TSNE(n_components=2, random_state=random_state)
+        # sklearn requires perplexity < n_samples; the default of 30 fails
+        # for 30 or fewer samples, so scale it down for small inputs.
+        perplexity = min(30.0, max(1.0, (len(X) - 1) / 3))
+        tsne = TSNE(n_components=2, perplexity=perplexity, random_state=random_state)
         X_2d = tsne.fit_transform(X)
         centers_2d = None
         if cluster_centers is not None:
@@ -115,6 +111,14 @@ def _reduce_dimensions(
         return X_2d, centers_2d, "UMAP 1", "UMAP 2", "UMAP projection"
 
     raise ValueError(f"Unknown reduction_method: '{reduction_method}'. Choose from 'pca', 'tsne', 'umap'.")
+
+
+def _cluster_colors(n_clusters: int) -> list:
+    """Return one distinct color per cluster, including beyond the 20 tab20 colors."""
+    if n_clusters <= 20:
+        palette = plt.get_cmap("tab10" if n_clusters <= 10 else "tab20")
+        return [palette(index % palette.N) for index in range(n_clusters)]
+    return [plt.get_cmap("hsv")(index / n_clusters) for index in range(n_clusters)]
 
 
 def plot_clusters(
@@ -153,10 +157,7 @@ def plot_clusters(
 
     X_2d, centers_2d, xlabel, ylabel, info_text = _reduce_dimensions(X, cluster_centers, reduction_method, random_state)
 
-    if len(unique_labels) <= 10:
-        colors = plt.get_cmap("tab10")
-    else:
-        colors = plt.get_cmap("tab20")
+    colors = _cluster_colors(len(unique_labels))
 
     _plot_cluster_scatter(ax, X_2d, cluster_labels, centers_2d, colors, unique_labels, **kwargs)
 
@@ -224,18 +225,15 @@ def plot_clusters_plotly(
     # when iterating through the distinct labels.
     for cluster_label in unique_labels:
         cluster_data = X_2d[cluster_labels == cluster_label]
-        fig.add_trace(
-            go.Scatter(
-                x=cluster_data[:, 0],
-                y=cluster_data[:, 1],
-                mode="markers",
-                name=f"Cluster {cluster_label}",
-                marker=dict(size=8, opacity=0.7),
-                text=[f"Cluster {cluster_label}"] * len(cluster_data),
-                hoverinfo="text+x+y",
-                **kwargs,
-            )
-        )
+        trace_kwargs = {
+            "mode": "markers",
+            "name": f"Cluster {cluster_label}",
+            "marker": dict(size=8, opacity=0.7),
+            "text": [f"Cluster {cluster_label}"] * len(cluster_data),
+            "hoverinfo": "text+x+y",
+            **kwargs,
+        }
+        fig.add_trace(go.Scatter(x=cluster_data[:, 0], y=cluster_data[:, 1], **trace_kwargs))
 
     if centers_2d is not None:
         fig.add_trace(

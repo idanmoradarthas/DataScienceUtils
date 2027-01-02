@@ -253,3 +253,24 @@ def test_plot_clusters_plotly_inconsistent_centers():
     centers = np.array([[1.5, 2.5]])  # Only 1 center, but 2 unique labels
     with pytest.raises(ValueError, match="Number of cluster centers must match the number of unique labels."):
         plot_clusters_plotly(X, labels, centers)
+
+
+def test_plot_clusters_tsne_small_sample():
+    """t-SNE perplexity adapts so 30 or fewer samples do not crash."""
+    rng = np.random.RandomState(0)
+    ax = plot_clusters(rng.rand(20, 3), np.zeros(20, dtype=int), reduction_method="tsne", random_state=0)
+    assert ax is not None
+
+
+def test_plot_clusters_more_than_20_clusters_distinct_colors():
+    """Clusters beyond the 20 tab20 colors still get distinct colors."""
+    rng = np.random.RandomState(0)
+    ax = plot_clusters(rng.rand(25, 2), np.arange(25))
+    colors = {tuple(collection.get_facecolor()[0]) for collection in ax.collections}
+    assert len(colors) == 25
+
+
+def test_plot_clusters_kwargs_override_color_and_label():
+    """Scatter kwargs may override the default color/label without a duplicate-kwarg crash."""
+    ax = plot_clusters(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([0, 1]), c="black", label="custom")
+    assert ax.collections[0].get_label() == "custom"

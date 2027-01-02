@@ -149,3 +149,9 @@ def test_ci_test_matrix_covers_the_classifier_python_versions():
     assert match, "_PYTHON_VERSIONS not found in .github/ci_scope.py"
     matrix = [value.strip().strip("\"'") for value in match.group(1).split(",") if value.strip()]
     assert matrix == _classifier_python_versions()
+
+
+def test_py_typed_marker_and_classifier():
+    """The package ships a py.typed marker and advertises it."""
+    assert (REPO_ROOT / "ds_utils" / "py.typed").is_file()
+    assert "Typing :: Typed" in PYPROJECT["project"]["classifiers"]

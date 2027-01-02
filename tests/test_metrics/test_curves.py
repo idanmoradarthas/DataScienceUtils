@@ -360,3 +360,19 @@ def test_roc_auc_legend_respects_positive_label():
     scores = {"model": np.array([0.9, 0.8, 0.2, 0.1])}
     fig = plot_roc_curve_with_thresholds_annotations(y_true, scores, positive_label=0)
     assert "AUC = 1.00" in fig.data[0].name
+
+
+@pytest.mark.parametrize(
+    "plot_function",
+    [plot_roc_curve_with_thresholds_annotations, plot_precision_recall_curve_with_thresholds_annotations],
+)
+def test_curves_accept_lists_and_kwargs_override_name(plot_function):
+    """Array-like lists work as documented, and kwargs may override trace defaults."""
+    fig = plot_function([0, 0, 1, 1], {"model": [0.1, 0.2, 0.8, 0.9]}, name="custom")
+    assert fig.data[0].name == "custom"
+
+
+def test_roc_dead_multiclass_params_are_deprecated():
+    """average/multi_class/labels do nothing for binary ROC and warn instead of pretending."""
+    with pytest.warns(DeprecationWarning, match="deprecated and ignored"):
+        plot_roc_curve_with_thresholds_annotations([0, 0, 1, 1], {"model": [0.1, 0.2, 0.8, 0.9]}, multi_class="ovr")

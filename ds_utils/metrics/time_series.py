@@ -10,6 +10,28 @@ from typing import Optional
 import numpy as np
 
 
+def _as_finite_float_array(values, name):
+    """Return `values` as a flat float array, rejecting non-finite entries."""
+    array = np.asarray(values, dtype=float).flatten()
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return array
+
+
+def _validate_sample_weight(sample_weight, n_samples):
+    """Return validated sample weights, or None when not provided."""
+    if sample_weight is None:
+        return None
+    weights = _as_finite_float_array(sample_weight, "sample_weight")
+    if len(weights) != n_samples:
+        raise ValueError(f"Sample weight length ({len(weights)}) does not match sample count ({n_samples})")
+    if np.any(weights < 0):
+        raise ValueError("sample_weight must be non-negative.")
+    if weights.sum() <= 0:
+        raise ValueError("sample_weight must have a positive sum.")
+    return weights
+
+
 def directional_accuracy_score(
     y_true: np.ndarray,
     y_pred: np.ndarray,
@@ -38,7 +60,8 @@ def directional_accuracy_score(
                          - 'incorrect': Always count as incorrect.
     :return: Directional accuracy score as a float.
     :raises ValueError: If handle_equal is invalid, if shapes mismatch, or if
-                        insufficient samples are provided for time-series mode.
+                        insufficient samples are provided for time-series mode, if inputs contain
+                        non-finite values, or if sample weights are negative or sum to zero.
 
     Time series example:
     >>> import numpy as np
@@ -57,36 +80,26 @@ def directional_accuracy_score(
     if handle_equal not in ["exclude", "correct", "incorrect"]:
         raise ValueError(f"handle_equal must be 'exclude', 'correct', or 'incorrect', got '{handle_equal}'")
 
-    y_true = np.asarray(y_true).flatten()
-    y_pred = np.asarray(y_pred).flatten()
+    y_true = _as_finite_float_array(y_true, "y_true")
+    y_pred = _as_finite_float_array(y_pred, "y_pred")
 
     if y_true.shape != y_pred.shape:
         raise ValueError(f"Shape mismatch: y_true {y_true.shape} and y_pred {y_pred.shape} must match.")
 
+    sample_weight = _validate_sample_weight(sample_weight, len(y_true))
+
     if baseline is None:
         if len(y_true) < 2:
             raise ValueError("Time-series mode (baseline=None) requires at least 2 samples.")
-        if sample_weight is not None:
-            sample_weight = np.asarray(sample_weight).flatten()
-            if len(sample_weight) != len(y_true):
-                raise ValueError(
-                    f"Sample weight length ({len(sample_weight)}) does not match sample count ({len(y_true)})"
-                )
         baseline = y_true[:-1]
         y_true = y_true[1:]
         y_pred = y_pred[1:]
         if sample_weight is not None:
             sample_weight = sample_weight[1:]
     else:
-        baseline = np.asarray(baseline).flatten()
+        baseline = _as_finite_float_array(baseline, "baseline")
         if baseline.shape != y_true.shape:
             raise ValueError(f"Shape mismatch: baseline {baseline.shape} and y_true {y_true.shape} must match.")
-        if sample_weight is not None:
-            sample_weight = np.asarray(sample_weight).flatten()
-            if len(sample_weight) != len(y_true):
-                raise ValueError(
-                    f"Sample weight length ({len(sample_weight)}) does not match sample count ({len(y_true)})"
-                )
 
     true_direction = np.sign(y_true - baseline)
     pred_direction = np.sign(y_pred - baseline)
@@ -115,6 +128,8 @@ def directional_accuracy_score(
             true_direction == pred_direction,
         )
 
+    if sample_weight is not None and sample_weight.sum() <= 0:
+        raise ValueError("sample_weight must have a positive sum for the remaining samples.")
     if sample_weight is None:
         accuracy = correct_direction.mean()
     else:
@@ -170,16 +185,13 @@ def directional_bias_score(
     if handle_equal not in ["exclude", "neutral"]:
         raise ValueError(f"handle_equal must be 'exclude' or 'neutral', got '{handle_equal}'")
 
-    y_true = np.asarray(y_true).flatten()
-    y_pred = np.asarray(y_pred).flatten()
+    y_true = _as_finite_float_array(y_true, "y_true")
+    y_pred = _as_finite_float_array(y_pred, "y_pred")
 
     if y_true.shape != y_pred.shape:
         raise ValueError(f"Shape mismatch: y_true {y_true.shape} and y_pred {y_pred.shape} must match.")
 
-    if sample_weight is not None:
-        sample_weight = np.asarray(sample_weight).flatten()
-        if len(sample_weight) != len(y_true):
-            raise ValueError(f"Sample weight length ({len(sample_weight)}) does not match sample count ({len(y_true)})")
+    sample_weight = _validate_sample_weight(sample_weight, len(y_true))
 
     errors = y_pred - y_true
 
@@ -194,6 +206,8 @@ def directional_bias_score(
     over_predictions = errors > 0
     under_predictions = errors < 0
 
+    if sample_weight is not None and sample_weight.sum() <= 0:
+        raise ValueError("sample_weight must have a positive sum for the remaining samples.")
     if sample_weight is None:
         prop_over = over_predictions.mean()
         prop_under = under_predictions.mean()

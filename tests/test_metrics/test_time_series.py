@@ -283,3 +283,40 @@ def test_consistent_over_predictor():
     y_pred = y_true + 1.0
     assert directional_bias_score(y_true, y_pred) == pytest.approx(1.0)
     assert directional_accuracy_score(y_true, y_pred) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"y_true": np.array([1.0, np.nan]), "y_pred": np.array([2.0, 2.0]), "baseline": np.array([0.0, 0.0])},
+        {
+            "y_true": np.array([1.0, -1.0]),
+            "y_pred": np.array([1.0, 1.0]),
+            "baseline": np.array([0.0, 0.0]),
+            "sample_weight": np.array([2.0, -1.0]),
+        },
+        {
+            "y_true": np.array([1.0, -1.0]),
+            "y_pred": np.array([1.0, 1.0]),
+            "baseline": np.array([0.0, 0.0]),
+            "sample_weight": np.array([0.0, 0.0]),
+        },
+    ],
+)
+def test_directional_accuracy_rejects_nan_and_bad_weights(kwargs):
+    """NaN is not silently counted as an error and weights cannot push accuracy above 1."""
+    with pytest.raises(ValueError, match="finite|non-negative|positive sum"):
+        directional_accuracy_score(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"y_true": np.array([1.0, np.nan]), "y_pred": np.array([2.0, 2.0])},
+        {"y_true": np.array([1.0, 2.0]), "y_pred": np.array([2.0, 1.0]), "sample_weight": np.array([2.0, -1.0])},
+    ],
+)
+def test_directional_bias_rejects_nan_and_bad_weights(kwargs):
+    """Bias likewise rejects non-finite inputs and negative weights."""
+    with pytest.raises(ValueError, match="finite|non-negative"):
+        directional_bias_score(**kwargs)

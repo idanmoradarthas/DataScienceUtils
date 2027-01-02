@@ -24,9 +24,12 @@ def safe_percentile(x: Union[pd.Series, NDArray[np.number]], percentile: float) 
         raise ValueError("Percentile must be between 0 and 100")
 
     if isinstance(x, np.ndarray):
-        valid_values = x[~np.isnan(x)]
+        # Convert first: np.percentile cannot subtract booleans, and isnan
+        # rejects some integer dtypes on older NumPy versions.
+        values = x.astype(float)
+        valid_values = values[~np.isnan(values)]
     else:
-        valid_values = x[x.notna()]
+        valid_values = x[x.notna()].astype(float)
 
     if len(valid_values) == 0:
         return None
