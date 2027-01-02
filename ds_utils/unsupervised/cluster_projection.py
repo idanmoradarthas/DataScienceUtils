@@ -56,7 +56,10 @@ def _plot_cluster_scatter(
     # Plot data points
     for i, cluster_label in enumerate(unique_labels):
         cluster_data = X_plot[cluster_labels == cluster_label]
-        scatter_kwargs = {"alpha": 0.6, "s": 50, "c": [colors[i]], "label": f"Cluster {cluster_label}", **kwargs}
+        scatter_kwargs = {"alpha": 0.6, "s": 50, "label": f"Cluster {cluster_label}", **kwargs}
+        # Matplotlib rejects c and color together; a caller's color wins.
+        if "color" not in scatter_kwargs:
+            scatter_kwargs.setdefault("c", [colors[i]])
         ax.scatter(cluster_data[:, 0], cluster_data[:, 1], **scatter_kwargs)
 
     # Plot cluster centers if available
@@ -91,7 +94,7 @@ def _reduce_dimensions(
     if reduction_method == "tsne":
         # sklearn requires perplexity < n_samples; the default of 30 fails
         # for 30 or fewer samples, so scale it down for small inputs.
-        perplexity = min(30.0, max(1.0, (len(X) - 1) / 3))
+        perplexity = 30.0 if len(X) > 30 else max(1.0, (len(X) - 1) / 3)
         tsne = TSNE(n_components=2, perplexity=perplexity, random_state=random_state)
         X_2d = tsne.fit_transform(X)
         centers_2d = None

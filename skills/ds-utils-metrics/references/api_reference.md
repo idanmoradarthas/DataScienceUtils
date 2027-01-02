@@ -68,16 +68,16 @@ Plots interactive ROC curves with threshold hover/annotations using Plotly.
 ### Signature
 ```python
 plot_roc_curve_with_thresholds_annotations(
-    y_true: numpy.ndarray,
-    classifiers_names_and_scores_dict: Dict[str, numpy.ndarray],
+    y_true: numpy.typing.ArrayLike,
+    classifiers_names_and_scores_dict: Dict[str, numpy.typing.ArrayLike],
     *,
     positive_label: Union[int, float, bool, str, NoneType] = None,
-    sample_weight: Optional[numpy.ndarray] = None,
+    sample_weight: Optional[numpy.typing.ArrayLike] = None,
     drop_intermediate: bool = True,
     average: Optional[str] = "macro",
     max_fpr: Optional[float] = None,
     multi_class: str = "raise",
-    labels: Optional[numpy.ndarray] = None,
+    labels: Optional[numpy.typing.ArrayLike] = None,
     fig: Optional[plotly.graph_objs._figure.Figure] = None,
     mode: Optional[str] = "lines+markers",
     add_random_classifier_line: bool = True,
@@ -93,10 +93,10 @@ plot_roc_curve_with_thresholds_annotations(
 - `positive_label` (*keyword-only*, default `None`): Label representing positive class. Inferred if `None`.
 - `sample_weight` (*keyword-only*, optional, default `None`): Sample weights array.
 - `drop_intermediate` (*keyword-only*, default `True`): Drop sub-optimal thresholds.
-- `average` (*keyword-only*, optional, default `"macro"`): Multiclass averaging mode.
+- `average` (*keyword-only*, optional, default `"macro"`): Deprecated and ignored; this function plots binary ROC curves.
 - `max_fpr` (*keyword-only*, optional, default `None`): Maximum false positive rate for partial AUC.
-- `multi_class` (*keyword-only*, default `"raise"`): Multiclass mode handling.
-- `labels` (*keyword-only*, optional, default `None`): Class labels for multiclass.
+- `multi_class` (*keyword-only*, default `"raise"`): Deprecated and ignored; this function plots binary ROC curves.
+- `labels` (*keyword-only*, optional, default `None`): Deprecated and ignored; this function plots binary ROC curves.
 - `fig` (*keyword-only*, optional, default `None`): Existing Plotly figure to draw on.
 - `mode` (*keyword-only*, default `"lines+markers"`): Plotly trace drawing mode.
 - `add_random_classifier_line` (*keyword-only*, default `True`): Whether to plot diagonal chance baseline.
@@ -116,11 +116,11 @@ Plots interactive Precision-Recall curves with threshold annotations using Plotl
 ### Signature
 ```python
 plot_precision_recall_curve_with_thresholds_annotations(
-    y_true: numpy.ndarray,
-    classifiers_names_and_scores_dict: Dict[str, numpy.ndarray],
+    y_true: numpy.typing.ArrayLike,
+    classifiers_names_and_scores_dict: Dict[str, numpy.typing.ArrayLike],
     *,
     positive_label: Union[int, float, bool, str, NoneType] = None,
-    sample_weight: Optional[numpy.ndarray] = None,
+    sample_weight: Optional[numpy.typing.ArrayLike] = None,
     drop_intermediate: bool = True,
     fig: Optional[plotly.graph_objs._figure.Figure] = None,
     mode: Optional[str] = "lines+markers",

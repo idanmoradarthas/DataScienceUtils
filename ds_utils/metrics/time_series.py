@@ -10,10 +10,19 @@ from typing import Optional
 import numpy as np
 
 
-def _as_finite_float_array(values, name):
-    """Return `values` as a flat float array, rejecting non-finite entries."""
-    array = np.asarray(values, dtype=float).flatten()
-    if not np.all(np.isfinite(array)):
+def _as_finite_array(values, name):
+    """Return `values` as a flat array, rejecting non-finite entries.
+
+    Numeric dtypes keep their precision: converting int64 values above
+    2**53 to float64 would round distinct values together and change
+    direction comparisons.
+    """
+    array = np.asarray(values).flatten()
+    if array.dtype.kind not in "biufc":
+        # Lists of mixed/object values and numeric strings: fall back to
+        # float conversion, which also rejects non-numeric entries.
+        array = np.asarray(values, dtype=float).flatten()
+    if array.dtype.kind in "fc" and not np.all(np.isfinite(array)):
         raise ValueError(f"{name} must contain only finite values.")
     return array
 
@@ -22,7 +31,7 @@ def _validate_sample_weight(sample_weight, n_samples):
     """Return validated sample weights, or None when not provided."""
     if sample_weight is None:
         return None
-    weights = _as_finite_float_array(sample_weight, "sample_weight")
+    weights = _as_finite_array(sample_weight, "sample_weight").astype(float)
     if len(weights) != n_samples:
         raise ValueError(f"Sample weight length ({len(weights)}) does not match sample count ({n_samples})")
     if np.any(weights < 0):
@@ -80,8 +89,8 @@ def directional_accuracy_score(
     if handle_equal not in ["exclude", "correct", "incorrect"]:
         raise ValueError(f"handle_equal must be 'exclude', 'correct', or 'incorrect', got '{handle_equal}'")
 
-    y_true = _as_finite_float_array(y_true, "y_true")
-    y_pred = _as_finite_float_array(y_pred, "y_pred")
+    y_true = _as_finite_array(y_true, "y_true")
+    y_pred = _as_finite_array(y_pred, "y_pred")
 
     if y_true.shape != y_pred.shape:
         raise ValueError(f"Shape mismatch: y_true {y_true.shape} and y_pred {y_pred.shape} must match.")
@@ -97,7 +106,7 @@ def directional_accuracy_score(
         if sample_weight is not None:
             sample_weight = sample_weight[1:]
     else:
-        baseline = _as_finite_float_array(baseline, "baseline")
+        baseline = _as_finite_array(baseline, "baseline")
         if baseline.shape != y_true.shape:
             raise ValueError(f"Shape mismatch: baseline {baseline.shape} and y_true {y_true.shape} must match.")
 
@@ -185,8 +194,8 @@ def directional_bias_score(
     if handle_equal not in ["exclude", "neutral"]:
         raise ValueError(f"handle_equal must be 'exclude' or 'neutral', got '{handle_equal}'")
 
-    y_true = _as_finite_float_array(y_true, "y_true")
-    y_pred = _as_finite_float_array(y_pred, "y_pred")
+    y_true = _as_finite_array(y_true, "y_true")
+    y_pred = _as_finite_array(y_pred, "y_pred")
 
     if y_true.shape != y_pred.shape:
         raise ValueError(f"Shape mismatch: y_true {y_true.shape} and y_pred {y_pred.shape} must match.")

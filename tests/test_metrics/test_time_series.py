@@ -337,3 +337,18 @@ def test_directional_metrics_reject_zero_weight_after_excluding_equal():
             np.array([1.0, 3.0]),
             sample_weight=np.array([1.0, 0.0]),
         )
+
+
+def test_directional_metrics_preserve_large_integer_precision():
+    """int64 values above 2**53 are not rounded together by float conversion."""
+    m = 2**53
+    assert directional_bias_score(np.array([m, m]), np.array([m + 1, m - 1])) == 0.0
+    assert (
+        directional_accuracy_score(
+            np.array([m + 1, m - 1]),
+            np.array([m + 1, m + 1]),
+            baseline=np.array([m, m]),
+        )
+        == 0.5
+    )
+    assert directional_accuracy_score(np.array([m, m + 1, m]), np.array([m, m + 1, m + 1])) == 0.5

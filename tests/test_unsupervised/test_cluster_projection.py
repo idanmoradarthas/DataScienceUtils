@@ -274,3 +274,29 @@ def test_plot_clusters_kwargs_override_color_and_label():
     """Scatter kwargs may override the default color/label without a duplicate-kwarg crash."""
     ax = plot_clusters(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([0, 1]), c="black", label="custom")
     assert ax.collections[0].get_label() == "custom"
+    for collection in ax.collections:
+        assert tuple(collection.get_facecolor()[0][:3]) == (0.0, 0.0, 0.0)
+
+
+def test_plot_clusters_color_kwarg_replaces_default_c():
+    """A caller's color= must not be passed together with the default c=."""
+    ax = plot_clusters(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([0, 1]), color="black")
+    for collection in ax.collections:
+        assert tuple(collection.get_facecolor()[0][:3]) == (0.0, 0.0, 0.0)
+
+
+def test_plot_clusters_tsne_keeps_default_perplexity_above_30_samples(monkeypatch):
+    """Inputs with more than 30 samples keep the default perplexity of 30."""
+    from ds_utils.unsupervised import cluster_projection
+
+    captured = {}
+    real_tsne = cluster_projection.TSNE
+
+    def recording_tsne(**kwargs):
+        captured.update(kwargs)
+        return real_tsne(**kwargs)
+
+    monkeypatch.setattr(cluster_projection, "TSNE", recording_tsne)
+    rng = np.random.RandomState(0)
+    plot_clusters(rng.rand(60, 3), np.zeros(60, dtype=int), reduction_method="tsne", random_state=0)
+    assert captured["perplexity"] == 30.0

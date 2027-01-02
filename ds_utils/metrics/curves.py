@@ -4,22 +4,23 @@ from typing import Dict, Optional, Union
 import warnings
 
 import numpy as np
+from numpy.typing import ArrayLike
 from plotly import graph_objects as go
 from sklearn.exceptions import UndefinedMetricWarning
 from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
 
 
 def plot_roc_curve_with_thresholds_annotations(
-    y_true: np.ndarray,
-    classifiers_names_and_scores_dict: Dict[str, np.ndarray],
+    y_true: ArrayLike,
+    classifiers_names_and_scores_dict: Dict[str, ArrayLike],
     *,
     positive_label: Optional[Union[int, float, bool, str]] = None,
-    sample_weight: Optional[np.ndarray] = None,
+    sample_weight: Optional[ArrayLike] = None,
     drop_intermediate: bool = True,
     average: Optional[str] = "macro",
     max_fpr: Optional[float] = None,
     multi_class: str = "raise",
-    labels: Optional[np.ndarray] = None,
+    labels: Optional[ArrayLike] = None,
     fig: Optional[go.Figure] = None,
     mode: Optional[str] = "lines+markers",
     add_random_classifier_line: bool = True,
@@ -128,7 +129,7 @@ def plot_precision_recall_curve_with_thresholds_annotations(
     classifiers_names_and_scores_dict: Dict[str, np.ndarray],
     *,
     positive_label: Optional[Union[int, float, bool, str]] = None,
-    sample_weight: Optional[np.ndarray] = None,
+    sample_weight: Optional[ArrayLike] = None,
     drop_intermediate: bool = True,
     fig: Optional[go.Figure] = None,
     mode: Optional[str] = "lines+markers",
