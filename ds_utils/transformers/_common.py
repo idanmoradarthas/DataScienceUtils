@@ -1,7 +1,11 @@
 """Common utilities for transformers module."""
 
 import re
-from typing import Any
+import warnings
+from typing import Any, List, Optional
+
+import numpy as np
+import pandas as pd
 
 
 def _sanitize_column_name(name: Any) -> str:
@@ -17,4 +21,79 @@ def _sanitize_column_name(name: Any) -> str:
     name_str = str(name)
     sanitized = re.sub(r"[ ,;{}()\n\t=]", "_", name_str)
     sanitized = re.sub(r"_+", "_", sanitized)
-    return sanitized.strip("_")
+    return sanitized.strip("_") or "empty"
+
+
+def _deduplicate_names(names: List[str]) -> List[str]:
+    """Make feature names unique with deterministic ``_2``, ``_3`` suffixes."""
+    seen: dict = {}
+    out: List[str] = []
+    for name in names:
+        count = seen.get(name, 0) + 1
+        candidate = name if count == 1 else f"{name}_{count}"
+        while candidate in seen:
+            count += 1
+            candidate = f"{name}_{count}"
+        seen[name] = count
+        seen[candidate] = 1
+        out.append(candidate)
+    return out
+
+
+def _record_feature_names(estimator: Any, X: Any) -> None:
+    """Record ``feature_names_in_`` when fitting on a DataFrame."""
+    if isinstance(X, pd.DataFrame):
+        estimator.feature_names_in_ = np.asarray([str(c) for c in X.columns], dtype=object)
+    elif hasattr(estimator, "feature_names_in_"):
+        del estimator.feature_names_in_
+
+
+def _check_feature_names(estimator: Any, X: Any) -> None:
+    """Warn when transform input names differ from those seen in fit."""
+    fitted: Optional[np.ndarray] = getattr(estimator, "feature_names_in_", None)
+    if fitted is None:
+        return
+    if not isinstance(X, pd.DataFrame):
+        warnings.warn(
+            f"{type(estimator).__name__} was fitted with feature names {list(fitted)}, "
+            "but transform input has no feature names.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return
+    names = [str(c) for c in X.columns]
+    if names != list(fitted):
+        warnings.warn(
+            f"{type(estimator).__name__} was fitted with feature names {list(fitted)}, "
+            f"but transform input has {names}.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+class _TransformerTagsMixin:
+    """Estimator tags for text / multi-label single-column transformers."""
+
+    def _more_tags(self) -> dict:
+        """Tags for scikit-learn < 1.6."""
+        return {"allow_nan": True, "requires_y": False, "stateless": False}
+
+    def __sklearn_tags__(self) -> Any:
+        """Tags for scikit-learn >= 1.6."""
+        tags = super().__sklearn_tags__()  # type: ignore[misc]
+        input_tags = getattr(tags, "input_tags", None)
+        if input_tags is not None:
+            for attr, value in (
+                ("allow_nan", True),
+                ("string", True),
+                ("dataframe", True),
+                ("one_d_array", True),
+                ("two_d_array", True),
+                ("sparse", False),
+            ):
+                if hasattr(input_tags, attr):
+                    setattr(input_tags, attr, value)
+        target_tags = getattr(tags, "target_tags", None)
+        if target_tags is not None and hasattr(target_tags, "required"):
+            target_tags.required = False
+        return tags

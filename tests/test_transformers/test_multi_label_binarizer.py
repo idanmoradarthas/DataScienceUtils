@@ -184,9 +184,69 @@ def test_row_to_labels_unknown_object():
 
 
 def test_sparse_output():
-    """Verify sparse_output argument is accepted but returns dense array."""
+    """Verify sparse_output=True returns a sparse matrix."""
+    from scipy import sparse
+
     mlb = MultiLabelBinarizerTransformer(sparse_output=True)
     X = [["a", "b"], ["c"]]
     out = mlb.fit_transform(X)
-    assert isinstance(out, np.ndarray)
+    assert sparse.issparse(out)
     assert out.shape == (2, 3)
+
+
+def test_sparse_output_returns_sparse():
+    """sparse_output=True returns a sparse matrix, not dense."""
+    from scipy import sparse
+
+    mlb = MultiLabelBinarizerTransformer(sparse_output=True)
+    out = mlb.fit_transform([["a", "b"], ["c"]])
+    assert sparse.issparse(out)
+    assert out.shape == (2, 3)
+
+
+def test_inverse_transform_roundtrip():
+    """inverse_transform recovers label tuples (dense and sparse)."""
+    X = [["a", "b"], ["c"], []]
+    for sparse_output in (False, True):
+        mlb = MultiLabelBinarizerTransformer(sparse_output=sparse_output)
+        out = mlb.fit_transform(X)
+        assert mlb.inverse_transform(out) == [("a", "b"), ("c",), ()]
+
+
+def test_feature_name_collisions_deduplicated():
+    """Labels sanitizing to the same name get unique suffixes."""
+    mlb = MultiLabelBinarizerTransformer()
+    mlb.fit([["a b", "a_b", "a,b"]])
+    names = list(mlb.get_feature_names_out())
+    assert len(names) == len(set(names)) == 3
+
+
+def test_clone_and_column_transformer():
+    """clone() and ColumnTransformer integration work."""
+    from sklearn.base import clone
+    from sklearn.compose import ColumnTransformer
+
+    mlb = MultiLabelBinarizerTransformer()
+    assert clone(mlb).get_params() == mlb.get_params()
+    df = pd.DataFrame({"tags": [["a"], ["b", "c"]], "num": [1.0, 2.0]})
+    ct = ColumnTransformer([("tags", MultiLabelBinarizerTransformer(), "tags")], remainder="drop")
+    out = ct.fit_transform(df)
+    assert out.shape == (2, 3)
+
+
+def test_feature_names_in_and_metadata():
+    """DataFrame fit records names; metadata params accepted."""
+    mlb = MultiLabelBinarizerTransformer()
+    mlb.fit(pd.DataFrame({"tags": [["a"]]}), sample_weight=[1.0])
+    assert list(mlb.feature_names_in_) == ["tags"]
+    with pytest.warns(UserWarning, match="feature names"):
+        mlb.transform(pd.DataFrame({"other": [["a"]]}))
+
+
+def test_package_exports():
+    """Transformers are importable from the package root."""
+    from ds_utils.transformers import MultiLabelBinarizerTransformer as MLB
+    from ds_utils.transformers import SentenceEmbeddingTransformer as SET
+
+    assert MLB is MultiLabelBinarizerTransformer
+    assert SET.__name__ == "SentenceEmbeddingTransformer"

@@ -26,7 +26,7 @@ MultiLabelBinarizerTransformer(
 
 ### Parameters
 - `classes` (*keyword-only*, *optional*, default `None`): Explicit sequence of expected class labels. When provided, fixes the column order and ignores unseen labels during `transform`.
-- `sparse_output` (*keyword-only*, *bool*, default `False`): If `True`, the inner binarizer can use sparse representation; the transformer returns a dense `float64` array.
+- `sparse_output` (*keyword-only*, *bool*, default `False`): If `True`, `transform` returns a sparse CSR matrix; otherwise a dense `float64` array.
 
 ---
 
@@ -53,6 +53,7 @@ SentenceEmbeddingTransformer(
     truncate_dim: Optional[int] = None,
     prompt_name: Optional[str] = None,
     prompt: Optional[str] = None,
+    cache_model: bool = False,
 ) -> None
 ```
 
@@ -66,3 +67,4 @@ SentenceEmbeddingTransformer(
 - `truncate_dim` (*keyword-only*, *Optional[int]*, default `None`): Dimension truncation for Matryoshka models.
 - `prompt_name` (*keyword-only*, *Optional[str]*, default `None`): Prompt key defined in the model configuration.
 - `prompt` (*keyword-only*, *Optional[str]*, default `None`): Custom prompt string prepended to all input texts.
+- `cache_model` (*keyword-only*, *bool*, default `False`): Share the loaded model across instances/folds with the same model, device and truncate_dim; opt-in because it stays in memory.

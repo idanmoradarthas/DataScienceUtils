@@ -381,3 +381,49 @@ def test_empty_input_list(patch_st):
     t.fit(["a"])
     out = t.transform([])
     assert out.shape == (0, EMBEDDING_DIM)
+
+
+def test_binary_feature_names_are_packed(patch_st):
+    """Binary precision packs 8 dims per column; names must match output width."""
+    t = SentenceEmbeddingTransformer(precision="binary")
+    t.fit(["a"])
+    assert list(t.get_feature_names_out()) == ["dim_0"]  # ceil(5 / 8)
+
+
+def test_set_params_failure_keeps_fitted_state(patch_st):
+    """A failed set_params must not clear the loaded model."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(["a"])
+    with pytest.raises(ValueError, match="Invalid parameter"):
+        t.set_params(model_name="other", bogus=1)
+    assert t.model_name == DEFAULT_MODEL
+    assert t.transform(["x"]).shape == (1, EMBEDDING_DIM)
+
+
+def test_cache_model_shares_across_instances(patch_st):
+    """cache_model=True loads once for clones/folds with the same key."""
+    mock_cls, _ = patch_st
+    SentenceEmbeddingTransformer._model_cache.clear()
+    a = SentenceEmbeddingTransformer(model_name="cache-test-model", cache_model=True)
+    b = SentenceEmbeddingTransformer(model_name="cache-test-model", cache_model=True)
+    a.fit(["x"])
+    b.fit(["y"])
+    assert mock_cls.call_count == 1
+    assert a.model_ is b.model_
+    SentenceEmbeddingTransformer._model_cache.clear()
+
+
+def test_feature_names_in_recorded_and_checked(patch_st):
+    """DataFrame fit records feature_names_in_; mismatched transform warns."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(pd.DataFrame({"text": ["a"]}))
+    assert list(t.feature_names_in_) == ["text"]
+    with pytest.warns(UserWarning, match="feature names"):
+        t.transform(pd.DataFrame({"other": ["b"]}))
+
+
+def test_fit_accepts_metadata_params(patch_st):
+    """Metadata-routing params are accepted and ignored."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(["a"], sample_weight=[1.0])
+    assert t.transform(["b"], sample_weight=[1.0]).shape == (1, EMBEDDING_DIM)
