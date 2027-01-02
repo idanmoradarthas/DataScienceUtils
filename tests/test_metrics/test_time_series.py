@@ -359,3 +359,13 @@ def test_directional_metrics_accept_numeric_string_inputs():
     assert directional_bias_score(["1", "2"], ["2", "1"]) == 0.0
     with pytest.raises(ValueError, match="could not convert"):
         directional_bias_score(["a"], ["1"])
+
+
+def test_directional_bias_rejects_zero_sum_weights():
+    """Bias rejects weights that sum to zero, like accuracy does."""
+    with pytest.raises(ValueError, match="positive sum"):
+        directional_bias_score(
+            np.array([1.0, 2.0]),
+            np.array([2.0, 1.0]),
+            sample_weight=np.array([0.0, 0.0]),
+        )
