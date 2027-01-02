@@ -38,7 +38,11 @@ FULL_WINDOW = 0.98
 # template to think or not. The template of Muse Glimmer 1.5 takes a thinking strength instead, so "off" does not reach
 # it and it thinks at its highest strength. Ollama's own renderer for the model passes the strength (the lowest for
 # "off").
-OLLAMA_RENDERERS = {"muse-glimmer-1.5": ("glimmer-1.5", "glimmer")}
+# Inkling 2 Mini answered with no text. Its download also brings stop strings, which are reported to be the markers of
+# its own message format, so that the first one the model writes ends the answer. Ollama's renderer and parser read
+# these markers themselves, and the empty list replaces the strings of the download.
+OLLAMA_RENDERERS = {"muse-glimmer-1.5": ("glimmer-1.5", "glimmer"), "inkling-2-mini": ("inkling2", "inkling2")}
+RENDERER_PARAMETERS: dict[str, dict] = {"inkling2": {"stop": []}}
 DERIVED_MODEL = "release-posts-model"
 # Server settings worth recording in the run report. Only these names are read, nothing else of the environment.
 OLLAMA_SERVER_SETTINGS = (
@@ -295,7 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client.ensure_ready()
         if renderer:
-            client.create(DERIVED_MODEL, renderer=renderer, parser=renderer_parser)
+            client.create(
+                DERIVED_MODEL,
+                parameters=RENDERER_PARAMETERS.get(renderer),
+                renderer=renderer,
+                parser=renderer_parser,
+            )
             client.model = DERIVED_MODEL
     except LLMError as error:
         log(f"error: {error}")

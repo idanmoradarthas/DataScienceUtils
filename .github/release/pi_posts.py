@@ -406,7 +406,7 @@ def main(argv: list[str] | None = None, *, runner: AgentRunner = run_agent) -> i
 
     client = OllamaClient(args.model, host=args.host, num_ctx=args.num_ctx, num_predict=args.num_predict)
     renderer, renderer_parser = gp.builtin_renderer(args.model)
-    parameters = {"num_ctx": args.num_ctx}
+    parameters = {"num_ctx": args.num_ctx, **gp.RENDERER_PARAMETERS.get(renderer, {})}
     if args.num_thread:
         parameters["num_thread"] = args.num_thread
     try:

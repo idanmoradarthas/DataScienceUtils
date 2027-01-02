@@ -36,6 +36,7 @@ import post_prompts as pp  # noqa: E402
 TITLE = "Zebra Curves and Faster Statistics"
 NOTE = "I want people to notice the zebra curve."
 MUSE = "hf.co/unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-IQ2_XXS"
+INKLING = "hf.co/unsloth/Inkling-2-Mini-GGUF:UD-IQ3_XXS"
 
 
 @pytest.fixture(scope="module")
@@ -566,6 +567,24 @@ def test_the_plain_arm_renders_muse_glimmer_the_same_way(tmp_path: Path, pack: s
         assert len(server.created) == 1
         assert server.requests[-1]["model"] == "fake:1b"
     assert gp.builtin_renderer("hf.co/unsloth/Muse-Glimmer-30B-GGUF:Q2") == ("", "")
+
+
+def test_inkling_gets_ollamas_renderer_and_loses_the_stop_strings_of_its_download(tmp_path: Path, pack: str):
+    """Both arms replace the stop strings, with which the model answered with no text."""
+    agent = Agent(_good_events(pack))
+    with _server(models=(INKLING,)) as server:
+        _run(tmp_path, pack, server, agent, "--model", INKLING, "--platform", "linkedin")
+        (created,) = server.created
+    assert (created["renderer"], created["parser"], created["parameters"]["stop"]) == ("inkling2", "inkling2", [])
+    assert "num_ctx" in created["parameters"]
+
+    pack_file = tmp_path / "plain-pack.md"
+    pack_file.write_text(pack, encoding="utf-8")
+    argv = ["--pack-file", str(pack_file), "--platform", "linkedin", "--out-dir", str(tmp_path / "plain")]
+    with fo.FakeOllama(lambda _payload, _server: fo.reply("A post."), models=(INKLING,)) as server:
+        assert gp.main([*argv, "--host", server.host, "--model", INKLING]) == 0
+        (created,) = server.created
+    assert (created["renderer"], created["parser"], created["parameters"]) == ("inkling2", "inkling2", {"stop": []})
 
 
 def test_the_pointers_of_the_task_name_files_and_titles_that_exist():
