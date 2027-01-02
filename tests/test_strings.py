@@ -349,3 +349,34 @@ def test_append_tags_to_frame_column_collision_raises():
     x_test = pd.DataFrame({"name": ["b"], "tags": ["name"]})
     with pytest.raises(ValueError, match="collide with existing columns"):
         append_tags_to_frame(x_train, x_test, "tags")
+
+
+def test_append_tags_to_frame_non_latin_and_symbol_tags():
+    """Regression: non-Latin tags survive tokenization and C++ stays distinct from C#."""
+    x_train = pd.DataFrame({"id": [1, 2, 3], "tags": ["שלום,עולם", "שלום,C++", "C#,हिन्दी"]})
+    x_test = pd.DataFrame({"id": [4], "tags": ["שלום,C++"]})
+
+    train_result, test_result = append_tags_to_frame(x_train, x_test, "tags", "tag_")
+
+    assert {"tag_שלום", "tag_עולם", "tag_C++", "tag_C#", "tag_हिन्दी"} <= set(train_result.columns)
+    assert train_result["tag_שלום"].tolist() == [1, 1, 0]
+    assert train_result["tag_C++"].tolist() == [0, 1, 0]
+    assert train_result["tag_C#"].tolist() == [0, 0, 1]
+    assert test_result["tag_שלום"].tolist() == [1]
+    assert test_result["tag_C++"].tolist() == [1]
+    assert test_result["tag_C#"].tolist() == [0]
+
+
+@pytest.mark.parametrize(
+    ("min_df", "expected_tags"),
+    [(np.int64(1), {"tag_a", "tag_b", "tag_c"}), (np.int64(2), {"tag_a"})],
+    ids=["np.int64(1)", "np.int64(2)"],
+)
+def test_append_tags_to_frame_min_df_numpy_integer(min_df, expected_tags):
+    """Regression: np.int64 min_df is an absolute count, not a fraction of the rows."""
+    x_train = pd.DataFrame({"id": [1, 2, 3], "tags": ["a,b", "a", "a,c"]})
+    x_test = pd.DataFrame({"id": [4], "tags": ["a"]})
+
+    train_result, _ = append_tags_to_frame(x_train, x_test, "tags", "tag_", min_df=min_df)
+
+    assert set(train_result.columns) - {"id"} == expected_tags

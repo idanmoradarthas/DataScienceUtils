@@ -18,7 +18,7 @@ In classification ROC curves, a larger Area Under the Curve (AUC) is better. For
 
 * **0.0 is Perfect:** A perfect model has zero error for every prediction. Its REC curve jumps to 1.0 (100% accuracy) instantly at an error tolerance of 0, meaning there is zero area *over* the curve.
 * **Lower is Better:** The smaller the AOC, the closer the predictions are to the true values.
-* **Normalized Score:** The AOC is typically normalized by dividing by the maximum absolute error observed, yielding a bounded metric in [0, 1]. This makes it easier to compare performance across different datasets and scales.
+* **Normalized Score:** The AOC is normalized by dividing by a maximum absolute error, yielding a bounded metric in [0, 1]. When comparing models, all of them must share the same normalization maximum: `plot_rec_curve_with_annotations` uses the largest error across the plotted models, and `regression_auc_score` accepts `normalization_max_error` for the same purpose. Scores normalized by each model's own maximum are not comparable across models.
 
 Regression AUC Score
 --------------------
@@ -48,8 +48,8 @@ Code Example
 .. code-block:: text
 
     Output:
-    Good Model AOC: 0.1000
-    Bad Model AOC:  0.4200
+    Good Model AOC: 0.5998
+    Bad Model AOC:  0.8249
 
 Plot REC Curve with Annotations
 -------------------------------

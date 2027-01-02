@@ -146,3 +146,24 @@ def test_plot_metric_growth_per_labeled_instances_label_formats(iris_data, class
         np.testing.assert_allclose(ref_line.get_ydata(), var_line.get_ydata())
 
     plt.close("all")
+
+
+def test_plot_metric_growth_per_labeled_instances_plot_kwargs(iris_data, classifiers):
+    """Plot kwargs (linewidth/marker) go to Axes.plot only, not to the legend."""
+    ax = plot_metric_growth_per_labeled_instances(
+        iris_data["x_train"],
+        iris_data["y_train"],
+        iris_data["x_test"],
+        iris_data["y_test"],
+        classifiers,
+        n_samples=list(range(10, 100, 10)),
+        random_state=42,
+        linewidth=3,
+        marker="o",
+    )
+
+    assert len(ax.lines) == len(classifiers)
+    for line in ax.lines:
+        assert line.get_linewidth() == 3
+        assert line.get_marker() == "o"
+    assert ax.get_legend() is not None

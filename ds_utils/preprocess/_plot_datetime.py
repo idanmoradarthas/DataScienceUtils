@@ -31,13 +31,16 @@ def _plot_datetime_heatmap(feature_series: pd.Series, first_day_of_week: str, ax
     day_index = valid_days.index(first_day_of_week)
     day_order = valid_days[day_index:] + valid_days[:day_index]
 
-    # Create DataFrame with date, day of week, year, and week number
+    # Create DataFrame with date, day of week, ISO year, and ISO week number.
+    # The year must be the ISO year (not the calendar year): e.g. 2019-12-30 is
+    # ISO 2020-W01, which must not merge with 2019-01-01 (ISO 2019-W01).
+    iso_calendar = feature_series.dt.isocalendar()
     df = (
         feature_series.to_frame("date")
         .assign(
             day_of_week=lambda x: x["date"].dt.day_name(),
-            year=lambda x: x["date"].dt.year,
-            week_number=lambda x: x["date"].dt.isocalendar().week,
+            year=iso_calendar.year,
+            week_number=iso_calendar.week,
         )
         .assign(year_week=lambda x: x["year"].astype(str) + "-W" + x["week_number"].astype(str).str.zfill(2))
         .groupby(["year_week", "day_of_week"])

@@ -36,11 +36,8 @@ def plot_loss_vs_cluster_number(
     :param ax: Axes object to draw the plot onto; if None, uses the current Axes.
     :param kwargs: Additional keyword arguments passed to `matplotlib.axes.Axes.scatter()`.
     :return: The Axes object with the plot drawn onto it.
-    :raises ValueError: If k_min > k_max or if invalid parameters are provided.
+    :raises ValueError: If k_min > k_max. Errors from KMeans or `distance_function` propagate unchanged.
     """
-    if ax is None:
-        _, ax = plt.subplots()
-
     if k_min > k_max:
         raise ValueError("k_min must be less than or equal to k_max.")
 
@@ -55,21 +52,18 @@ def plot_loss_vs_cluster_number(
     result = []
 
     for k in range(k_min, k_max + 1):
-        try:
-            estimator = KMeans(n_clusters=k, **algorithm_parameters)
-            estimator.fit(X)
-            magnitude = pd.DataFrame(
-                _extract_magnitude(X, estimator.labels_, estimator.cluster_centers_, distance_function)
-            )
-            result.append({"k": k, "magnitude": magnitude["distance"].sum()})
-        except Exception as e:
-            print(f"Error occurred for k={k}: {str(e)}")
+        estimator = KMeans(n_clusters=k, **algorithm_parameters)
+        estimator.fit(X)
+        magnitude = pd.DataFrame(
+            _extract_magnitude(X, estimator.labels_, estimator.cluster_centers_, distance_function)
+        )
+        result.append({"k": k, "magnitude": magnitude["distance"].sum()})
 
-    if not result:
-        raise ValueError("No valid results were obtained. Check your input data and parameters.")
-
+    if ax is None:
+        _, ax = plt.subplots()
     pd.DataFrame(result).plot("k", "magnitude", kind="scatter", ax=ax, **kwargs)
-    plt.xticks(range(max(0, k_min - 1), k_max + 2), rotation=0)
+    ax.set_xticks(range(max(0, k_min - 1), k_max + 2))
+    ax.tick_params(axis="x", labelrotation=0)
     ax.set_xlabel("Number of clusters")
     ax.set_ylabel("Total Point-to-Centroid Distance")
     ax.set_title("Loss vs Number of Clusters")

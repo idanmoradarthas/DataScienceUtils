@@ -186,7 +186,7 @@ print(f"Good Model AOC: {good_aoc:.4f}")
 
 Output:
 ```
-Good Model AOC: 0.1000
+Good Model AOC: 0.5998
 ```
 
 ![plot rec curve with annotations](https://raw.githubusercontent.com/idanmoradarthas/DataScienceUtils/master/tests/baseline_images/test_metrics/test_regression/test_plot_rec_curve_basic.png)

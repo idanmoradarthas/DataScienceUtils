@@ -153,8 +153,7 @@ def plot_correlation_dendrogram(
 
     corr_condensed = squareform(1 - correlation_matrix)
     z = linkage(corr_condensed, method=cluster_distance_method)
-    ax.set(**kwargs)
-    dendrogram(z, labels=correlation_matrix.columns.tolist(), orientation="left", ax=ax)
+    dendrogram(z, labels=correlation_matrix.columns.tolist(), orientation="left", ax=ax, **kwargs)
     return ax
 
 

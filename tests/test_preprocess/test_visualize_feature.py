@@ -175,3 +175,65 @@ def test_visualize_feature_object_null_values(loan_data):
     visualize_feature(series, remove_na=False)
     plt.gcf().set_size_inches(8, 7)
     return plt.gcf()
+
+
+def test_visualize_feature_datetime_iso_year_not_calendar_year():
+    """Regression: ISO week must be paired with the ISO year, not the calendar year.
+
+    2019-12-30 is ISO 2020-W01 and 2019-01-01 is ISO 2019-W01; pairing the ISO
+    week with the calendar year merged both into a single 2019-W01 row.
+    """
+    series = pd.Series(pd.to_datetime(["2019-01-01", "2019-12-30"]), name="dates")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_yticklabels()] == ["2019-W01", "2020-W01"]
+
+
+def test_visualize_feature_int_more_than_10_values():
+    """Regression: int series collapsed to top 10 + "Other values" must not crash on sorting."""
+    series = pd.Series(list(range(15)) * 2, name="ints")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(10)] + ["Other values"]
+    assert [int(patch.get_height()) for patch in ax.patches] == [2] * 10 + [10]
+
+
+def test_visualize_feature_mixed_types_more_than_10_values():
+    """Regression: top-10 values that cannot be sorted together must not crash.
+
+    Mixed int/str values make even the kept top 10 mutually incomparable, so
+    they keep their frequency order with "Other values" last.
+    """
+    values = [i for i in range(8) for _ in range(3)] + ["a", "b", "c", "d", "e"]
+    ax = visualize_feature(pd.Series(values, name="mixed"))
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(8)] + [
+        "a",
+        "b",
+        "Other values",
+    ]
+    assert [int(patch.get_height()) for patch in ax.patches] == [3] * 8 + [1, 1, 3]
+
+
+def test_visualize_feature_categorical_order_one_collapsed_value():
+    """One collapsed categorical value keeps the declared category order."""
+    categories = list(range(20, 9, -1))
+    values = [category for index, category in enumerate(categories) for _ in range(20 - index)]
+    series = pd.Series(pd.Categorical(values, categories=categories), name="cats")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(c) for c in range(20, 10, -1)] + [
+        "Other values"
+    ]
+    assert [int(patch.get_height()) for patch in ax.patches] == list(range(20, 10, -1)) + [10]
+
+
+def test_visualize_feature_other_values_category_stays_last():
+    """Regression: a real "Other values" category must not move the aggregate first.
+
+    The declared categories put "Other values" first and it is frequent
+    enough to stay in the top 10, while only category 9 collapses into it.
+    The aggregated bar still belongs last.
+    """
+    categories = ["Other values", *range(10)]
+    values = ["Other values"] * 2 + [i for i in range(9) for _ in range(12 - i)] + [9]
+    series = pd.Series(pd.Categorical(values, categories=categories), name="cats")
+    ax = visualize_feature(series)
+    assert [label.get_text() for label in ax.get_xticklabels()] == [str(i) for i in range(9)] + ["Other values"]
+    assert [int(patch.get_height()) for patch in ax.patches] == list(range(12, 3, -1)) + [3]

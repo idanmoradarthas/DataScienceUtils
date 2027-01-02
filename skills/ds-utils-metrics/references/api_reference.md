@@ -336,6 +336,8 @@ regression_auc_score(
     y_pred: numpy.ndarray,
     sample_weight: Optional[numpy.ndarray] = None,
     normalize: bool = True,
+    *,
+    normalization_max_error: Optional[float] = None,
 ) -> float
 
 plot_rec_curve_with_annotations(

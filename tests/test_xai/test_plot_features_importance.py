@@ -226,3 +226,20 @@ def test_plot_features_importance_invalid_input_dimensions():
     """Test that ValueError is raised for multidimensional inputs."""
     with pytest.raises(ValueError, match="feature_names and feature_importance must be 1-dimensional"):
         plot_features_importance(np.array([["f1", "f2"], ["f3", "f4"]]), np.array([[0.5, 0.3], [0.2, 0.1]]))
+
+
+def test_plot_features_importance_xtick_rotation_on_passed_ax_not_current():
+    """Regression: tick rotation is set on the passed Axes, not on the current Axes."""
+    fig, (ax, other) = plt.subplots(1, 2)
+    plt.sca(other)
+    other.set_xticks([0, 1])
+    other.set_xticklabels(["x", "y"])
+    for label in other.get_xticklabels():
+        label.set_rotation(45)
+
+    plot_features_importance(["alpha", "beta"], [0.5, 0.3], ax=ax)
+    fig.canvas.draw()
+
+    assert [label.get_rotation() for label in ax.get_xticklabels()] == [90.0, 90.0]
+    assert [label.get_rotation() for label in other.get_xticklabels()] == [45.0, 45.0]
+    plt.close(fig)

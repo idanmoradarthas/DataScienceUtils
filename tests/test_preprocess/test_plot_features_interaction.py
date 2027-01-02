@@ -450,3 +450,50 @@ def test_plot_features_interaction_datetime_datetime_disjoint_single_value(daily
 
     plt.gcf().set_size_inches(12, 6)
     return plt.gcf()
+
+
+@pytest.mark.parametrize(
+    ("feature_1", "feature_2"),
+    [("cat", "other"), ("cat", "num"), ("cat", "when")],
+    ids=["cat_cat", "cat_num", "cat_datetime"],
+)
+def test_plot_features_interaction_categorical_dtype_with_nan(feature_1, feature_2):
+    """Regression: categorical-dtype feature with NaN gets a "Missing" category instead of crashing."""
+    df = pd.DataFrame(
+        {
+            "cat": pd.Categorical(["a", None, "b", "a", None, "b"]),
+            "other": ["u", "v", "u", "v", "u", "v"],
+            "num": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "when": pd.date_range("2024-01-01", periods=6),
+        }
+    )
+    ax = plot_features_interaction(df, feature_1, feature_2)
+    labels = [label.get_text() for label in ax.get_xticklabels()] + [label.get_text() for label in ax.get_yticklabels()]
+    assert "Missing" in labels
+    # The caller's categorical must not gain a "Missing" category.
+    assert df["cat"].cat.categories.tolist() == ["a", "b"]
+
+
+def test_categorical_rug_markers_follow_category_order():
+    """Rug markers use the declared category order, not row encounter order."""
+    df = pd.DataFrame(
+        {
+            "cat": pd.Categorical(["b", "b", "a", "a", None, None, "b"], categories=["a", "b"]),
+            "num": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, np.nan],
+        }
+    )
+    ax = plot_features_interaction(df, "cat", "num")
+    labels = [tick.get_text() for tick in ax.get_xticklabels()]
+    red = [c for c in ax.collections if len(c.get_offsets()) and str(c.get_facecolor()[0][:3]) == "[1. 0. 0.]"]
+    assert labels[:2] == ["a", "b"]
+    assert red
+    assert all(abs(offset[0] - 1) < 0.2 for offset in red[0].get_offsets())
+    plt.close("all")
+
+
+def test_categorical_hue_order_kwarg_is_preserved():
+    """A caller-supplied hue_order must not collide with the explicit order."""
+    df = pd.DataFrame({"cat": ["a", "a", "b", "b"], "num": [1.0, 2.0, 3.0, 4.0]})
+    ax = plot_features_interaction(df, "cat", "num", hue_order=["b", "a"])
+    assert [tick.get_text() for tick in ax.get_xticklabels()] == ["a", "b"]
+    plt.close("all")

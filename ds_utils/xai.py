@@ -136,6 +136,6 @@ def plot_features_importance(
     ax.set_ylabel("Importance")
     if not ax.get_title():
         ax.set_title("Feature Importance")
-    plt.xticks(rotation=90)
+    ax.tick_params(axis="x", labelrotation=90)
 
     return ax

@@ -59,12 +59,44 @@ def test_loss_vs_cluster_number_invalid_k_range(mocker, iris_data):
 
 
 def test_loss_vs_cluster_number_invalid_algorithm_parameters(mocker, iris_data):
-    """Test plot_loss_vs_cluster_number with invalid algorithm parameters."""
+    """Test that invalid algorithm parameters propagate instead of being swallowed."""
     iris_x, _, _ = iris_data
-    with pytest.raises(ValueError, match="No valid results were obtained. Check your input data and parameters."):
+    with pytest.raises(TypeError, match="invalid_param"):
         plot_loss_vs_cluster_number(
             iris_x.values, 3, 20, mocker.Mock(), algorithm_parameters={"invalid_param": "value"}
         )
+
+
+def test_loss_vs_cluster_number_distance_error_propagates_after_partial_success():
+    """Regression: a failure at a later k must not silently plot the earlier results."""
+    X = np.array([[0.0], [0.1], [5.0], [5.1], [10.0], [10.1]])
+    calls = 0
+
+    def failing_distance(point, center):
+        nonlocal calls
+        calls += 1
+        if calls > len(X):  # the first k completes, the second one fails
+            raise RuntimeError("distance failed")
+        return float(abs(point[0] - center[0]))
+
+    with pytest.raises(RuntimeError, match="distance failed"):
+        plot_loss_vs_cluster_number(X, 2, 3, failing_distance)
+
+
+def test_loss_vs_cluster_number_xticks_on_passed_ax_not_current():
+    """Regression: x ticks are set on the passed Axes, not on the current Axes."""
+    X = np.array([[0.0], [0.1], [5.0], [5.1], [10.0], [10.1]])
+    fig, (ax, other) = plt.subplots(1, 2)
+    plt.sca(other)
+    other.set_xticks([100, 200])
+
+    plot_loss_vs_cluster_number(X, 2, 3, euclidean, ax=ax)
+    fig.canvas.draw()
+
+    assert list(ax.get_xticks()) == [1, 2, 3, 4]
+    assert [label.get_rotation() for label in ax.get_xticklabels()] == [0.0] * 4
+    assert list(other.get_xticks()) == [100, 200]
+    plt.close(fig)
 
 
 class _FakeClustering:
@@ -431,3 +463,13 @@ def test_plot_silhouette_score_vs_cluster_number_k_not_smaller_than_number_of_sa
     X, _ = blobs_data
     with pytest.raises(ValueError, match="k_range values must be smaller than the number of samples."):
         plot_silhouette_score_vs_cluster_number(X, k_range)
+
+
+def test_loss_vs_cluster_number_failure_creates_no_figure(iris_data):
+    """A failing distance function must not leave an empty figure open."""
+    iris_x, _, _ = iris_data
+    plt.close("all")
+    before = plt.get_fignums()
+    with pytest.raises(RuntimeError, match="boom"):
+        plot_loss_vs_cluster_number(iris_x.values, 2, 3, lambda a, b: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert plt.get_fignums() == before

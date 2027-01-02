@@ -30,9 +30,17 @@ def plot_confusion_matrix(
     classification. Before plotting, it validates that the unique values in `y_test`, `y_pred`, and `labels`
     are identical.
 
+    For binary classification (two labels), ``labels[0]`` is the negative class and
+    ``labels[1]`` is the positive class: the False Positive Rate, False Negative Rate
+    and F1 score are computed with respect to ``labels[1]``, so the order of
+    ``labels`` matters. If a class never occurs in ``y_test`` (for example no actual
+    positives), the corresponding rate is undefined and is shown as ``n/a`` in the
+    header instead of ``nan``.
+
     :param y_test: array, shape = [n_samples]. Ground truth (correct) target values.
     :param y_pred: array, shape = [n_samples]. Estimated targets as returned by a classifier.
     :param labels: List of labels (strings or integers) used to index the matrix, corresponding to n_classes.
+                   For binary classification, ``labels[1]`` is the positive class.
     :param sample_weight: array-like of shape = [n_samples], optional. Optional sample weights for weighting the
                           samples.
     :param annot_kws: dict of key, value mappings, optional. Keyword arguments for ``ax.text``.
@@ -83,11 +91,21 @@ def _calc_precision_recall(
     tn: Union[float, np.ndarray],
     tp: Union[float, np.ndarray],
 ) -> Tuple[Union[float, np.ndarray], Union[float, np.ndarray], Union[float, np.ndarray], Union[float, np.ndarray]]:
-    tpr = tp / (tp + fn)
-    tnr = tn / (tn + fp)
-    npv = tn / (tn + fn)
-    ppv = tp / (tp + fp)
+    # A class absent from y_test/y_pred makes some rates 0/0 (undefined, NaN);
+    # that is expected here and is displayed as "n/a", not a warning.
+    with np.errstate(invalid="ignore", divide="ignore"):
+        tpr = tp / (tp + fn)
+        tnr = tn / (tn + fp)
+        npv = tn / (tn + fn)
+        ppv = tp / (tp + fp)
     return npv, ppv, tnr, tpr
+
+
+def _format_rate(rate: float, precision: int) -> str:
+    """Format a rate for the header, showing undefined (NaN) rates as ``n/a``."""
+    if not np.isfinite(rate):
+        return "n/a"
+    return f"{rate:.{precision}f}"
 
 
 def _create_multiclass_confusion_matrix(
@@ -141,11 +159,13 @@ def _plot_confusion_matrix_helper(
     subplots = subplots.flatten()
     subplots[0].set_axis_off()
     if len(labels) == 2:
-        subplots[0].text(0, 0.85, f"False Positive Rate: {1 - tnr:.4f}")
-        subplots[0].text(0, 0.35, f"False Negative Rate: {1 - tpr:.4f}")
+        subplots[0].text(0, 0.85, f"False Positive Rate: {_format_rate(1 - tnr, 4)}")
+        subplots[0].text(0, 0.35, f"False Negative Rate: {_format_rate(1 - tpr, 4)}")
     else:
-        subplots[0].text(0, 0.85, f"False Positive Rate: {np.array2string(1 - tnr, precision=2, separator=',')}")
-        subplots[0].text(0, 0.35, f"False Negative Rate: {np.array2string(1 - tpr, precision=2, separator=',')}")
+        fpr = ", ".join(_format_rate(rate, 2) for rate in 1 - tnr)
+        fnr = ", ".join(_format_rate(rate, 2) for rate in 1 - tpr)
+        subplots[0].text(0, 0.85, f"False Positive Rate: [{fpr}]")
+        subplots[0].text(0, 0.35, f"False Negative Rate: [{fnr}]")
     subplots[0].text(0, -0.5, "Confusion Matrix:")
     sns.heatmap(df, annot=True, fmt=".3f", ax=subplots[1], annot_kws=annot_kws, cbar=cbar, cbar_kws=cbar_kws, **kwargs)
     subplots[2].set_axis_off()

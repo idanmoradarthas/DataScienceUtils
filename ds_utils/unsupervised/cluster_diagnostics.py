@@ -28,7 +28,7 @@ def plot_cluster_cardinality(labels: np.ndarray, *, ax: Optional[axes.Axes] = No
 
     cardinality = _extract_cardinality(labels)
     cardinality["count"].plot(kind="bar", ax=ax, **kwargs)
-    plt.xticks(rotation=0)
+    ax.tick_params(axis="x", labelrotation=0)
     ax.set_xlabel("Cluster Label")
     ax.set_ylabel("Points in Cluster")
 
@@ -70,7 +70,7 @@ def plot_cluster_magnitude(
         raise ValueError("Invalid distance_function provided.")
 
     magnitude.sort_index().plot(kind="bar", ax=ax, **kwargs)
-    plt.xticks(rotation=0)
+    ax.tick_params(axis="x", labelrotation=0)
     ax.set_xlabel("Cluster Label")
     ax.set_ylabel("Total Point-to-Centroid Distance")
 

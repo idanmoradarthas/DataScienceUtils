@@ -37,6 +37,9 @@ def visualize_accuracy_grouped_by_probability(
     :param display_breakdown: if True, the results will be displayed as "correct" and "incorrect";
                               otherwise as "true-positives", "true-negatives", "false-positives" and "false-negatives".
     :param bins: int, sequence of scalars, or IntervalIndex. The criteria to bin by.
+                 For int/sequence bins the lowest bin includes its left edge, so a
+                 probability of 0 is counted in the first bin rather than dropped;
+                 an IntervalIndex is used as given.
     :param ax: matplotlib Axes object, optional. The axes to plot on.
     :param kwargs: additional keyword arguments to be passed to the plot function.
     :return: The Axes object with the plot drawn onto it.
@@ -67,8 +70,10 @@ def visualize_accuracy_grouped_by_probability(
     else:
         display_columns = ["True Positive", "True Negative", "False Positive", "False Negative"]
 
-    # Group the results by probability bins
-    df_results["Probability Bin"] = pd.cut(df_results["Probability"], bins=bins)
+    # Group the results by probability bins. include_lowest keeps a probability
+    # exactly on the lowest bin edge (0 with the default bins) in the first bin
+    # instead of binning it as NaN and dropping it from the chart.
+    df_results["Probability Bin"] = pd.cut(df_results["Probability"], bins=bins, include_lowest=True)
     grouped_results = df_results.groupby("Probability Bin", observed=False)[display_columns].sum()
 
     # Plot the results

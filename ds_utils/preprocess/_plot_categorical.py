@@ -16,6 +16,17 @@ from ds_utils.preprocess._plot_formatters import _convert_numbers_to_dates
 from ds_utils.preprocess._plot_utils import _copy_series_or_keep_top_10, _is_categorical_like
 
 
+def _fill_missing_category(series: pd.Series) -> pd.Series:
+    """Replace missing values with a "Missing" category.
+
+    A categorical-dtype series cannot be filled with a label that is not one
+    of its categories, so add "Missing" to the categories first.
+    """
+    if isinstance(series.dtype, pd.CategoricalDtype) and "Missing" not in series.cat.categories:
+        series = series.cat.add_categories(["Missing"])
+    return series.fillna("Missing")
+
+
 def _plot_count_bar(
     value_counts: pd.Series, order: Optional[Union[List[str], str]], show_counts: bool, ax: axes.Axes, **kwargs
 ) -> axes.Axes:
@@ -124,9 +135,9 @@ def _plot_categorical_vs_categorical(feature_1, feature_2, data, show_ratios, re
     if not remove_na:
         # Replace NaN with "Missing" category for both features
         if dup_df[feature_1].isna().any():
-            dup_df[feature_1] = dup_df[feature_1].fillna("Missing")
+            dup_df[feature_1] = _fill_missing_category(dup_df[feature_1])
         if dup_df[feature_2].isna().any():
-            dup_df[feature_2] = dup_df[feature_2].fillna("Missing")
+            dup_df[feature_2] = _fill_missing_category(dup_df[feature_2])
 
         # Create crosstab with all values (including "Missing" categories)
         crosstab = pd.crosstab(dup_df[feature_1], dup_df[feature_2], dropna=False)
@@ -165,7 +176,7 @@ def _plot_categorical_vs_datetime(categorical_feature, datetime_feature, data, r
 
     # Handle missing categorical values by adding "Missing" category
     if not remove_na and dup_df[categorical_feature].isna().any():
-        dup_df[categorical_feature] = dup_df[categorical_feature].fillna("Missing")
+        dup_df[categorical_feature] = _fill_missing_category(dup_df[categorical_feature])
 
     # Initialize variables for missing datetime handling
     missing_datetime_value = None
@@ -264,7 +275,7 @@ def _plot_categorical_vs_numeric(
 
     # Handle missing categorical values by adding "Missing" category
     if not remove_na and dup_df[categorical_feature].isna().any():
-        dup_df[categorical_feature] = dup_df[categorical_feature].fillna("Missing")
+        dup_df[categorical_feature] = _fill_missing_category(dup_df[categorical_feature])
 
     # Apply outlier filtering if requested
     if include_outliers:
@@ -281,8 +292,26 @@ def _plot_categorical_vs_numeric(
 
     # Create main violin plot (only with non-NA numeric values)
     df_plot_complete = df_plot.dropna(subset=[numeric_feature])
+    # One explicit category order for the violin and the rug markers below,
+    # so markers cannot land under the wrong category.
+    order = kwargs.pop("order", None)
+    if order is None:
+        series = df_plot_complete[categorical_feature]
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            present = set(series.unique())
+            order = [cat for cat in series.cat.categories if cat in present]
+        else:
+            order = list(series.unique())
+    hue_order = kwargs.pop("hue_order", order)
     sns.violinplot(
-        x=categorical_feature, y=numeric_feature, hue=categorical_feature, data=df_plot_complete, ax=ax, **kwargs
+        x=categorical_feature,
+        y=numeric_feature,
+        hue=categorical_feature,
+        data=df_plot_complete,
+        ax=ax,
+        order=order,
+        hue_order=hue_order,
+        **kwargs,
     )
 
     # If remove_na is False, add rug plots for missing numeric values
@@ -293,8 +322,7 @@ def _plot_categorical_vs_numeric(
             y_min = ax.get_ylim()[0]
 
             # Get unique categories and their x-axis positions
-            categories = df_plot_complete[categorical_feature].unique()
-            cat_to_pos = {cat: i for i, cat in enumerate(categories)}
+            cat_to_pos = {cat: i for i, cat in enumerate(order)}
 
             # Plot rug marks for each category that has missing numeric values
             for cat in missing_numeric[categorical_feature].unique():
