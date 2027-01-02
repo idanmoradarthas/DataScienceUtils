@@ -96,3 +96,20 @@ def test_mixed_type_series():
     result = safe_percentile(series, 50)
     assert result == 3.0
     assert isinstance(result, np.floating)
+
+
+@pytest.mark.parametrize("x", [np.array([True, False, True]), pd.Series([True, False, True])])
+def test_bool_input(x):
+    """Boolean input is treated as 0/1 instead of crashing in np.percentile."""
+    assert safe_percentile(x, 50) == 1.0
+
+
+def test_large_integer_precision_preserved():
+    """Non-bool input is not cast to float, so large ints keep precision."""
+    m = 2**53
+    assert safe_percentile(np.array([m, m + 1, m + 2]), 75) == m + 2
+
+
+def test_timedelta_nat_returns_none():
+    """Timedelta NaT stays missing instead of becoming a finite number."""
+    assert safe_percentile(np.array(["NaT"], dtype="timedelta64[D]"), 50) is None

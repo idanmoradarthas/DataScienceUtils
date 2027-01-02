@@ -283,3 +283,121 @@ def test_consistent_over_predictor():
     y_pred = y_true + 1.0
     assert directional_bias_score(y_true, y_pred) == pytest.approx(1.0)
     assert directional_accuracy_score(y_true, y_pred) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"y_true": np.array([1.0, np.nan]), "y_pred": np.array([2.0, 2.0]), "baseline": np.array([0.0, 0.0])},
+        {
+            "y_true": np.array([1.0, -1.0]),
+            "y_pred": np.array([1.0, 1.0]),
+            "baseline": np.array([0.0, 0.0]),
+            "sample_weight": np.array([2.0, -1.0]),
+        },
+        {
+            "y_true": np.array([1.0, -1.0]),
+            "y_pred": np.array([1.0, 1.0]),
+            "baseline": np.array([0.0, 0.0]),
+            "sample_weight": np.array([0.0, 0.0]),
+        },
+    ],
+)
+def test_directional_accuracy_rejects_nan_and_bad_weights(kwargs):
+    """NaN is not silently counted as an error and weights cannot push accuracy above 1."""
+    with pytest.raises(ValueError, match="finite|non-negative|positive sum"):
+        directional_accuracy_score(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"y_true": np.array([1.0, np.nan]), "y_pred": np.array([2.0, 2.0])},
+        {"y_true": np.array([1.0, 2.0]), "y_pred": np.array([2.0, 1.0]), "sample_weight": np.array([2.0, -1.0])},
+    ],
+)
+def test_directional_bias_rejects_nan_and_bad_weights(kwargs):
+    """Bias likewise rejects non-finite inputs and negative weights."""
+    with pytest.raises(ValueError, match="finite|non-negative"):
+        directional_bias_score(**kwargs)
+
+
+def test_directional_metrics_reject_zero_weight_after_excluding_equal():
+    """Weights only on excluded samples leave no positive-weight remainder."""
+    with pytest.raises(ValueError, match="positive sum for the remaining"):
+        directional_accuracy_score(
+            np.array([0.0, 1.0]),
+            np.array([0.0, 1.0]),
+            baseline=np.array([0.0, 0.0]),
+            sample_weight=np.array([1.0, 0.0]),
+        )
+    with pytest.raises(ValueError, match="positive sum for the remaining"):
+        directional_bias_score(
+            np.array([1.0, 2.0]),
+            np.array([1.0, 3.0]),
+            sample_weight=np.array([1.0, 0.0]),
+        )
+
+
+def test_directional_metrics_preserve_large_integer_precision():
+    """int64 values above 2**53 are not rounded together by float conversion."""
+    m = 2**53
+    assert directional_bias_score(np.array([m, m]), np.array([m + 1, m - 1])) == 0.0
+    assert (
+        directional_accuracy_score(
+            np.array([m + 1, m - 1]),
+            np.array([m + 1, m + 1]),
+            baseline=np.array([m, m]),
+        )
+        == 0.5
+    )
+    assert directional_accuracy_score(np.array([m, m + 1, m]), np.array([m, m + 1, m + 1])) == 0.5
+
+
+def test_directional_metrics_accept_numeric_string_inputs():
+    """Non-numeric dtypes fall back to float conversion, as before."""
+    assert directional_bias_score(["1", "2"], ["2", "1"]) == 0.0
+    with pytest.raises(ValueError, match="could not convert"):
+        directional_bias_score(["a"], ["1"])
+
+
+def test_directional_bias_rejects_zero_sum_weights():
+    """Bias rejects weights that sum to zero, like accuracy does."""
+    with pytest.raises(ValueError, match="positive sum"):
+        directional_bias_score(
+            np.array([1.0, 2.0]),
+            np.array([2.0, 1.0]),
+            sample_weight=np.array([0.0, 0.0]),
+        )
+
+
+def test_directional_bias_preserves_timedelta_units_and_rejects_nat():
+    """2 days > 24 hours; NaT is rejected, not converted to a count."""
+    assert (
+        directional_bias_score(
+            np.array([2], dtype="timedelta64[D]"),
+            np.array([24], dtype="timedelta64[h]"),
+        )
+        == -1.0
+    )
+    with pytest.raises(ValueError, match="finite"):
+        directional_bias_score(
+            np.array(["NaT"], dtype="datetime64[D]"),
+            np.array(["2027-01-01"], dtype="datetime64[D]"),
+        )
+
+
+def test_directional_metrics_keep_longdouble_weights():
+    """Extended-precision weights are not narrowed to inf/zero."""
+    if np.finfo(np.longdouble).max <= np.finfo(np.float64).max:
+        pytest.skip("no extended precision on this platform")
+    w = np.array(["1e400", "1"], dtype=np.longdouble)
+    assert directional_bias_score([1, 2], [2, 1], sample_weight=w) == 1.0
+
+
+def test_directional_metrics_reject_complex_weights():
+    """Complex weights are rejected instead of discarding the imaginary part."""
+    with pytest.raises(ValueError, match="real-valued"):
+        directional_bias_score([1, 2], [2, 1], sample_weight=[1 + 0j, 1])
+    with pytest.raises(ValueError, match="real-valued"):
+        directional_accuracy_score([1, 2], [2, 1], sample_weight=np.array([1j, 1]))

@@ -53,6 +53,11 @@ SYMBOL_MODULES = {
 # Deprecated functions stay in the library for backwards compatibility but are not documented in skills or Sphinx
 DEPRECATED_API = {"generate_decision_paths"}
 
+# Functions that stay documented but warn about deprecated parameters
+DEPRECATED_PARAMETERS = {
+    "plot_roc_curve_with_thresholds_annotations": {"average", "multi_class", "labels"},
+}
+
 
 def find_signature_blocks():
     """Extract (skill_name, symbol_name, signature_ast) from all api_reference.md files."""
@@ -258,8 +263,9 @@ def test_deprecated_api_is_registered():
                             if matched:
                                 detected_deprecated.add(node.name)
 
-    assert detected_deprecated == DEPRECATED_API, (
-        f"Mismatch between detected deprecated API and DEPRECATED_API registry: {detected_deprecated ^ DEPRECATED_API}"
+    registered = DEPRECATED_API | set(DEPRECATED_PARAMETERS)
+    assert detected_deprecated == registered, (
+        f"Mismatch between detected deprecated API and registry: {detected_deprecated ^ registered}"
     )
 
 
