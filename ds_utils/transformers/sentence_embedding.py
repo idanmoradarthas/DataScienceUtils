@@ -7,12 +7,20 @@ Requires the optional ``nlp`` dependency group::
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence, Union
+import threading
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.utils.validation import check_is_fitted
+
+from ._common import (
+    _TransformerTagsMixin,
+    _check_feature_names,
+    _record_feature_names,
+    _validate_input_features,
+)
 
 
 ArrayLike = Union[np.ndarray, pd.Series, pd.DataFrame, Sequence[Any]]
@@ -29,7 +37,7 @@ def _check_sentence_transformers_installed() -> None:
         ) from exc
 
 
-class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
+class SentenceEmbeddingTransformer(_TransformerTagsMixin, TransformerMixin, BaseEstimator):
     """Wrap a ``sentence-transformers`` model for use in sklearn pipelines.
 
     Loads a `SentenceTransformer
@@ -65,11 +73,18 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         ``prompts`` dictionary (default: ``None``).
     :param prompt: Raw prompt string to prepend to every input sentence
         (default: ``None``).
+    :param cache_model: Share the loaded model across instances (and therefore
+        cross-validation folds) with the same ``model_name``, ``device`` and
+        ``truncate_dim``. Opt-in because the shared model stays in memory for
+        the life of the process (default: ``False``).
 
     :ivar model_: The loaded ``SentenceTransformer`` instance (set after :meth:`fit`).
     :ivar embedding_dimension_: Dimensionality of the output embeddings (set after :meth:`fit`).
     :ivar n_features_in_: Number of input features (always ``1``).
     """
+
+    _model_cache: ClassVar[Dict[Tuple[str, Optional[str], Optional[int]], Tuple[Any, int]]] = {}
+    _model_cache_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(
         self,
@@ -83,6 +98,7 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         truncate_dim: Optional[int] = None,
         prompt_name: Optional[str] = None,
         prompt: Optional[str] = None,
+        cache_model: bool = False,
     ) -> None:
         """See class docstring for parameter descriptions."""
         self.model_name = model_name
@@ -94,31 +110,54 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         self.truncate_dim = truncate_dim
         self.prompt_name = prompt_name
         self.prompt = prompt
+        self.cache_model = cache_model
 
     def set_params(self, **params: Any) -> SentenceEmbeddingTransformer:
-        """Set the parameters of this estimator."""
+        """Set the parameters of this estimator.
+
+        Invalid parameters raise before any fitted state is cleared, so a
+        failed call leaves the estimator usable.
+        """
         if "precision" in params:
             valid_precisions = ("float32", "int8", "uint8", "binary", "ubinary")
             if params["precision"] not in valid_precisions:
                 raise ValueError(f"Invalid precision '{params['precision']}'. Expected one of {valid_precisions}.")
-
-        # Invalidate cached model if model-loading params change
-        model_reload_params = {"model_name", "device", "truncate_dim"}
-        if model_reload_params & params.keys() and hasattr(self, "model_"):
+        # Validate names first: super().set_params raises on unknown keys,
+        # and fitted state must survive that failure.
+        valid_keys = set(self.get_params(deep=False))
+        unknown = set(params) - valid_keys
+        if unknown:
+            raise ValueError(
+                f"Invalid parameter(s) {sorted(unknown)} for SentenceEmbeddingTransformer. "
+                f"Valid parameters are: {sorted(valid_keys)}."
+            )
+        model_reload_params = {"model_name", "device", "truncate_dim", "cache_model"}
+        changed = {k for k in model_reload_params & params.keys() if params[k] != getattr(self, k)}
+        result = super().set_params(**params)
+        if changed and hasattr(self, "model_"):
             del self.model_
             del self.embedding_dimension_
             if hasattr(self, "_loaded_model_name_"):
                 del self._loaded_model_name_
-
-        return super().set_params(**params)
+        return result
 
     def _load_model(self) -> None:
         """Import and instantiate the ``SentenceTransformer`` model."""
         _check_sentence_transformers_installed()
         from sentence_transformers import SentenceTransformer
 
-        self.model_ = SentenceTransformer(self.model_name, device=self.device, truncate_dim=self.truncate_dim)
-        self.embedding_dimension_ = self.model_.get_sentence_embedding_dimension()
+        key = (self.model_name, self.device, self.truncate_dim)
+        if self.cache_model:
+            with self._model_cache_lock:
+                cached = self._model_cache.get(key)
+                if cached is None:
+                    model = SentenceTransformer(self.model_name, device=self.device, truncate_dim=self.truncate_dim)
+                    cached = (model, model.get_sentence_embedding_dimension())
+                    self._model_cache[key] = cached
+            self.model_, self.embedding_dimension_ = cached
+        else:
+            self.model_ = SentenceTransformer(self.model_name, device=self.device, truncate_dim=self.truncate_dim)
+            self.embedding_dimension_ = self.model_.get_sentence_embedding_dimension()
         self._loaded_model_name_ = self.model_name
 
     @staticmethod
@@ -164,7 +203,7 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
 
         return ["" if cls._is_null(t) else str(t) for t in raw]
 
-    def fit(self, X: ArrayLike, y: Any = None) -> SentenceEmbeddingTransformer:
+    def fit(self, X: ArrayLike, y: Any = None, **params: Any) -> SentenceEmbeddingTransformer:
         """Load the sentence-transformer model and record embedding metadata.
 
         The model is loaded lazily on the first call to :meth:`fit`. Subsequent
@@ -173,8 +212,10 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         :param X: Text data — array-like of strings, :class:`pandas.Series`,
             single-column :class:`pandas.DataFrame`, or :class:`numpy.ndarray`.
         :param y: Ignored; present for sklearn API compatibility.
+        :param params: Ignored metadata-routing parameters (e.g. ``sample_weight``).
         :return: This estimator, fitted.
         """
+        del params
         valid_precisions = ("float32", "int8", "uint8", "binary", "ubinary")
         if self.precision not in valid_precisions:
             raise ValueError(f"Invalid precision '{self.precision}'. Expected one of {valid_precisions}.")
@@ -182,12 +223,13 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         self.n_features_in_ = 1
 
         self._validate_shape(X)
+        _record_feature_names(self, X)
 
         if not hasattr(self, "model_") or getattr(self, "_loaded_model_name_", None) != self.model_name:
             self._load_model()
         return self
 
-    def transform(self, X: ArrayLike) -> np.ndarray:
+    def transform(self, X: ArrayLike, **params: Any) -> np.ndarray:
         """Encode text inputs into dense embedding vectors.
 
         :param X: Same accepted forms as :meth:`fit`.
@@ -197,7 +239,9 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
                  where dimensions represent packed bits rather than individual embedding dims.
         :raises sklearn.exceptions.NotFittedError: If :meth:`fit` has not been called.
         """
+        del params
         check_is_fitted(self, "model_")
+        _check_feature_names(self, X)
         texts = self._prepare_texts(X)
         embeddings = self.model_.encode(
             texts,
@@ -217,14 +261,16 @@ class SentenceEmbeddingTransformer(BaseEstimator, TransformerMixin):
         Names follow ``dim_0``, ``dim_1``, …, ``dim_{n-1}``.
 
         :param input_features: Names for the input column(s), or None. When provided, length must
-            match ``n_features_in_``.
-        :return: ``numpy.ndarray`` of shape ``(embedding_dimension_,)``, dtype ``object``.
+            match ``n_features_in_`` and, when ``feature_names_in_`` was recorded, the names must
+            equal it.
+        :return: ``numpy.ndarray`` of dtype ``object``; length is ``embedding_dimension_``,
+            or ``ceil(embedding_dimension_ / 8)`` for packed ``binary``/``ubinary`` output.
         """
         check_is_fitted(self, "embedding_dimension_")
         if input_features is not None:
-            input_features = np.asarray(input_features, dtype=object)
-            if len(input_features) != self.n_features_in_:
-                raise ValueError(
-                    f"input_features has {len(input_features)} element(s), expected {self.n_features_in_}."
-                )
-        return np.asarray([f"dim_{i}" for i in range(self.embedding_dimension_)], dtype=object)
+            _validate_input_features(self, input_features)
+        n_out = self.embedding_dimension_
+        if self.precision in ("binary", "ubinary"):
+            # Packed bits: one uint8 column per 8 embedding dimensions.
+            n_out = (n_out + 7) // 8
+        return np.asarray([f"dim_{i}" for i in range(n_out)], dtype=object)

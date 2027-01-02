@@ -30,6 +30,9 @@ def _make_mock_model(embedding_dim: int = EMBEDDING_DIM) -> MagicMock:
 
     def _encode(sentences, **kwargs):
         n = len(sentences)
+        if kwargs.get("precision") in ("binary", "ubinary"):
+            packed = (embedding_dim + 7) // 8
+            return np.zeros((n, packed), dtype=np.uint8)
         return np.random.default_rng().standard_normal((n, embedding_dim)).astype(np.float32)
 
     model.encode.side_effect = _encode
@@ -381,3 +384,81 @@ def test_empty_input_list(patch_st):
     t.fit(["a"])
     out = t.transform([])
     assert out.shape == (0, EMBEDDING_DIM)
+
+
+@pytest.mark.parametrize("precision", ["binary", "ubinary"])
+def test_binary_feature_names_are_packed(patch_st, precision):
+    """Binary precision packs 8 dims per column; names must match output width."""
+    t = SentenceEmbeddingTransformer(precision=precision)
+    t.fit(["a"])
+    assert list(t.get_feature_names_out()) == ["dim_0"]  # ceil(5 / 8)
+    assert len(t.get_feature_names_out()) == t.transform(["a"]).shape[1]
+
+
+def test_set_params_failure_keeps_fitted_state(patch_st):
+    """A failed set_params must not clear the loaded model."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(["a"])
+    with pytest.raises(ValueError, match="Invalid parameter"):
+        t.set_params(model_name="other", bogus=1)
+    assert t.model_name == DEFAULT_MODEL
+    assert t.transform(["x"]).shape == (1, EMBEDDING_DIM)
+
+
+def test_cache_model_shares_across_instances(patch_st):
+    """cache_model=True loads once for clones/folds with the same key."""
+    mock_cls, _ = patch_st
+    SentenceEmbeddingTransformer._model_cache.clear()
+    a = SentenceEmbeddingTransformer(model_name="cache-test-model", cache_model=True)
+    b = SentenceEmbeddingTransformer(model_name="cache-test-model", cache_model=True)
+    a.fit(["x"])
+    b.fit(["y"])
+    assert mock_cls.call_count == 1
+    assert a.model_ is b.model_
+    SentenceEmbeddingTransformer._model_cache.clear()
+
+
+def test_cache_model_toggle_applies_on_refit(patch_st):
+    """Toggling cache_model reloads on next fit, both directions."""
+    mock_cls, _ = patch_st
+    mock_cls.side_effect = lambda *a, **k: _make_mock_model()
+    SentenceEmbeddingTransformer._model_cache.clear()
+    t = SentenceEmbeddingTransformer(model_name="toggle-model")
+    t.fit(["x"])
+    private = t.model_
+    t.set_params(cache_model=True).fit(["x"])
+    other = SentenceEmbeddingTransformer(model_name="toggle-model", cache_model=True).fit(["y"])
+    assert t.model_ is other.model_
+    t.set_params(cache_model=False).fit(["x"])
+    assert t.model_ is not other.model_
+    assert mock_cls.call_count == 3
+    assert private is not None
+    SentenceEmbeddingTransformer._model_cache.clear()
+
+
+def test_feature_names_in_recorded_and_checked(patch_st):
+    """DataFrame fit records feature_names_in_; mismatched transform warns."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(pd.DataFrame({"text": ["a"]}))
+    assert list(t.feature_names_in_) == ["text"]
+    with pytest.warns(UserWarning, match="feature names"):
+        t.transform(pd.DataFrame({"other": ["b"]}))
+
+
+def test_fit_accepts_metadata_params(patch_st):
+    """Metadata-routing params are accepted and ignored."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(["a"], sample_weight=[1.0])
+    assert t.transform(["b"], sample_weight=[1.0]).shape == (1, EMBEDDING_DIM)
+
+
+def test_get_feature_names_out_rejects_mismatched_fitted_name(patch_st):
+    """input_features differing from feature_names_in_ raises ValueError."""
+    t = SentenceEmbeddingTransformer()
+    t.fit(pd.DataFrame({"text": ["a"]}))
+    assert len(t.get_feature_names_out(["text"])) == EMBEDDING_DIM
+    with pytest.raises(ValueError, match="not equal to feature_names_in_"):
+        t.get_feature_names_out(["other"])
+    t.fit(pd.DataFrame({0: ["a"]}))
+    assert not hasattr(t, "feature_names_in_")
+    assert len(t.get_feature_names_out(["x0"])) == EMBEDDING_DIM
